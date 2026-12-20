@@ -1,7 +1,10 @@
 import { apiOrigin, publicConfig } from "@/lib/config";
 import type {
+  AlertView,
   ApiEnvelope,
   ApiErrorBody,
+  IngestionStatus,
+  LatestSnapshot,
   ProviderHealth,
   ProviderSummary,
   ReadinessReport,
@@ -114,6 +117,12 @@ export function createApiClient(baseUrl: string = publicConfig.apiBaseUrl, fetch
       ),
     supportedMarkets: (options?: RequestOptions) =>
       get<ApiEnvelope<SupportedMarket[]>>("/markets/supported", options),
+    ingestionStatus: (options?: RequestOptions) =>
+      get<ApiEnvelope<IngestionStatus>>("/ingestion/status", options),
+    latestSnapshots: (options?: RequestOptions) =>
+      get<ApiEnvelope<LatestSnapshot[]>>("/markets/snapshots/latest", options),
+    alerts: (state: "active" | "all" = "active", options?: RequestOptions) =>
+      get<ApiEnvelope<AlertView[]>>(`/alerts?state=${state}`, options),
   };
 }
 

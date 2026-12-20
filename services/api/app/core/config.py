@@ -6,6 +6,8 @@ directory). Validation fails closed: unsafe combinations stop the application fr
 
 from __future__ import annotations
 
+import json
+import re
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated, Final, Literal
@@ -16,8 +18,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.domain.currency import get_crypto_asset, get_fiat_currency
 
-APP_VERSION: Final = "0.1.0"
-CURRENT_PHASE: Final = "PHASE_01"
+APP_VERSION: Final = "0.2.0"
+CURRENT_PHASE: Final = "PHASE_02"
 
 #: Hosts the Binance adapter may contact. Prevents a mis-set base URL from sending traffic
 #: (or, in future phases, credentials) to an arbitrary host.
@@ -32,6 +34,13 @@ BINANCE_ALLOWED_HOSTS: Final = frozenset(
         "api4.binance.com",
     }
 )
+
+
+#: Payment-method identifiers accepted in INGESTION_PAYMENT_METHODS (provider identifiers such
+#: as ``MTNMobileMoney``; letters, digits, ``_`` and ``-`` only).
+_PAYMENT_METHOD_ID: Final = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+#: Minimum length of the advertiser pseudonymization key (HMAC-SHA256).
+PSEUDONYM_KEY_MIN_LENGTH: Final = 32
 
 
 class Environment(StrEnum):
@@ -96,7 +105,37 @@ class Settings(BaseSettings):
     binance_api_key: SecretStr | None = None
     binance_api_secret: SecretStr | None = None
 
-    # --- Financial mutation switches (must stay false in Phase 01) -----------------
+    # --- Market-data ingestion (Phase 02) -------------------------------------------------
+    #: Off by default: continuous polling keeps a serverless database awake (cost).
+    ingestion_enabled: bool = False
+    #: Each (direction, payment method) query runs at most once per interval (>= 30 s).
+    ingestion_interval_seconds: int = Field(default=60, ge=30, le=3600)
+    ingestion_payment_methods: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["MTNMobileMoney", "airtelmoney", "BANK"]
+    )
+    ingestion_ads_per_query: int = Field(default=20, ge=1, le=20)
+    #: Pause between consecutive provider requests inside one cycle (no bursts).
+    ingestion_request_spacing_seconds: float = Field(default=2.0, ge=0.5, le=30)
+    #: Upper bound of the exponential backoff after failed or rate-limited cycles.
+    ingestion_max_backoff_seconds: int = Field(default=900, ge=60, le=21_600)
+    #: 0 writes every cycle. A larger value buffers snapshots in memory and writes them in
+    #: batches, letting a serverless database (Neon) scale to zero between writes.
+    ingestion_flush_interval_seconds: int = Field(default=0, ge=0, le=3600)
+    #: Live snapshots older than this are STALE. Default: three polling intervals.
+    ingestion_stale_after_seconds: int | None = Field(default=None, ge=30, le=86_400)
+    #: Consecutive fully failed cycles before a PROVIDER_UNAVAILABLE alert opens.
+    ingestion_alert_failure_threshold: int = Field(default=3, ge=1, le=100)
+    #: HMAC key that turns advertiser nicknames into stable pseudonyms. Nicknames are never
+    #: stored. Required when ingestion is enabled. Changing it breaks pseudonym continuity.
+    advertiser_pseudonym_key: SecretStr | None = None
+
+    # --- Retention (Phase 02) -------------------------------------------------------------
+    advertisement_retention_days: int = Field(default=7, ge=1, le=90)
+    market_summary_retention_days: int = Field(default=90, ge=1, le=730)
+    health_check_retention_days: int = Field(default=30, ge=1, le=365)
+    alert_retention_days: int = Field(default=90, ge=1, le=730)
+
+    # --- Financial mutation switches (must stay false) ------------------------------
     live_trading_enabled: bool = False
     withdrawals_enabled: bool = False
     payment_automation_enabled: bool = False
@@ -128,6 +167,7 @@ class Settings(BaseSettings):
         "anthropic_api_key",
         "google_api_key",
         "groq_api_key",
+        "advertiser_pseudonym_key",
         mode="before",
     )
     @classmethod
@@ -136,28 +176,44 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("telegram_chat_id", "ai_model", "openapi_enabled", mode="before")
+    @field_validator(
+        "telegram_chat_id",
+        "ai_model",
+        "openapi_enabled",
+        "ingestion_stale_after_seconds",
+        mode="before",
+    )
     @classmethod
     def _blank_is_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
         return value
 
-    @field_validator("cors_allowed_origins", mode="before")
+    @field_validator("cors_allowed_origins", "ingestion_payment_methods", mode="before")
     @classmethod
-    def _parse_origins(cls, value: object) -> object:
+    def _parse_string_list(cls, value: object) -> object:
         if isinstance(value, str):
             text = value.strip()
             if not text:
                 return []
             if text.startswith("["):
-                import json
-
                 parsed = json.loads(text)
                 if not isinstance(parsed, list):
-                    raise ValueError("CORS_ALLOWED_ORIGINS must be a JSON list or CSV")
+                    raise ValueError("expected a JSON list or comma-separated values")
                 return parsed
             return [item.strip() for item in text.split(",") if item.strip()]
+        return value
+
+    @field_validator("ingestion_payment_methods")
+    @classmethod
+    def _validate_payment_methods(cls, value: list[str]) -> list[str]:
+        if not 1 <= len(value) <= 10:
+            raise ValueError("INGESTION_PAYMENT_METHODS needs between 1 and 10 identifiers")
+        if len(set(value)) != len(value):
+            raise ValueError("INGESTION_PAYMENT_METHODS contains duplicates")
+        for identifier in value:
+            if not _PAYMENT_METHOD_ID.fullmatch(identifier):
+                raise ValueError(f"Invalid payment-method identifier {identifier!r}")
         return value
 
     @field_validator("cors_allowed_origins")
@@ -213,13 +269,34 @@ class Settings(BaseSettings):
     def _validate_safety(self) -> Settings:
         errors: list[str] = []
 
-        # Phase 01 is strictly read-only: financial mutation can never be switched on.
+        # The platform is strictly read-only: financial mutation can never be switched on.
         for flag in ("live_trading_enabled", "withdrawals_enabled", "payment_automation_enabled"):
             if getattr(self, flag):
                 errors.append(
-                    f"{flag.upper()}=true is not supported: Phase 01 is read-only and has "
+                    f"{flag.upper()}=true is not supported: the platform is read-only and has "
                     "no financial mutation capability."
                 )
+
+        if self.ingestion_enabled:
+            if self.database_url is None:
+                errors.append("INGESTION_ENABLED=true requires DATABASE_URL (snapshot storage).")
+            key = self.advertiser_pseudonym_key
+            if key is None or len(key.get_secret_value()) < PSEUDONYM_KEY_MIN_LENGTH:
+                errors.append(
+                    "INGESTION_ENABLED=true requires ADVERTISER_PSEUDONYM_KEY with at least "
+                    f"{PSEUDONYM_KEY_MIN_LENGTH} characters (advertiser nicknames are never "
+                    "stored)."
+                )
+        if (
+            self.ingestion_stale_after_seconds is not None
+            and self.ingestion_stale_after_seconds < self.ingestion_interval_seconds
+        ):
+            errors.append("INGESTION_STALE_AFTER_SECONDS must be >= INGESTION_INTERVAL_SECONDS.")
+        if self.advertisement_retention_days > self.market_summary_retention_days:
+            errors.append(
+                "ADVERTISEMENT_RETENTION_DAYS must not exceed MARKET_SUMMARY_RETENTION_DAYS "
+                "(advertisement rows belong to market summaries)."
+            )
 
         if self.market_data_provider is ProviderName.MOCK and not self.mock_data_enabled:
             errors.append(
@@ -259,6 +336,12 @@ class Settings(BaseSettings):
         if self.openapi_enabled is not None:
             return self.openapi_enabled
         return not self.is_production
+
+    @property
+    def ingestion_stale_after(self) -> int:
+        """Seconds after which a live snapshot is STALE (default: three intervals)."""
+
+        return self.ingestion_stale_after_seconds or 3 * self.ingestion_interval_seconds
 
     @property
     def database_required(self) -> bool:

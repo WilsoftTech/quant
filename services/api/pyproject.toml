@@ -1,7 +1,7 @@
 [project]
 name = "wilsoft-quant-api"
-version = "0.1.0"
-description = "Wilsoft Quant API: P2P market intelligence backend (Phase 01 foundation, read-only)."
+version = "0.2.0"
+description = "Wilsoft Quant API: P2P market intelligence backend (Phase 02 live ingestion, read-only)."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 license = { text = "Proprietary" }

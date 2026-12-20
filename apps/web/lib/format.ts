@@ -30,3 +30,60 @@ export function humanize(value: string): string {
     .map((word, index) => (index === 0 ? word.charAt(0).toUpperCase() + word.slice(1) : word))
     .join(" ");
 }
+
+const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
+
+/** Round the digit string `int.frac` half-up to `digits` fractional digits (string math). */
+function roundHalfUp(int: string, frac: string, digits: number): [string, string] {
+  const combined = (int + frac.slice(0, digits)).split("");
+  if (Number(frac.charAt(digits)) >= 5) {
+    let index = combined.length - 1;
+    while (index >= 0 && combined[index] === "9") {
+      combined[index] = "0";
+      index -= 1;
+    }
+    if (index < 0) combined.unshift("1");
+    else combined[index] = String(Number(combined[index]) + 1);
+  }
+  const joined = combined.join("");
+  const cut = joined.length - digits;
+  return [joined.slice(0, cut) || "0", joined.slice(cut)];
+}
+
+/**
+ * Display a decimal string from the API ("4313.00", "156.540000000000000000") with digit
+ * grouping. Works on the string only: money never passes through a binary float. Trailing
+ * zeros are trimmed down to `minFractionDigits`; extra digits round half-up for display.
+ */
+export function formatDecimal(
+  value: string | null | undefined,
+  { minFractionDigits = 0, maxFractionDigits = 8 }: { minFractionDigits?: number; maxFractionDigits?: number } = {},
+): string {
+  if (value === null || value === undefined) return "—";
+  const match = DECIMAL.exec(value.trim());
+  if (!match) return value;
+  const sign = match[1];
+  let int = match[2];
+  let frac = match[3] ?? "";
+  if (frac.length > maxFractionDigits) [int, frac] = roundHalfUp(int, frac, maxFractionDigits);
+  int = int.replace(/^0+(?=\d)/, "");
+  frac = frac.replace(/0+$/, "");
+  if (frac.length < minFractionDigits) frac = frac.padEnd(minFractionDigits, "0");
+  const grouped = int.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const isZero = /^0*$/.test(int + frac);
+  return `${isZero ? "" : sign}${grouped}${frac ? `.${frac}` : ""}`;
+}
+
+/** A ratio string in [0, 1] ("0.978") as a percentage ("97.8 %"), using string math only. */
+export function formatRatioAsPercent(value: string | null | undefined, fractionDigits = 1): string {
+  if (value === null || value === undefined) return "—";
+  const match = DECIMAL.exec(value.trim());
+  if (!match || match[1]) return value;
+  const frac = (match[3] ?? "").padEnd(2, "0");
+  const shifted = `${match[2]}${frac.slice(0, 2)}${frac.length > 2 ? `.${frac.slice(2)}` : ""}`;
+  const percent = formatDecimal(shifted, {
+    minFractionDigits: fractionDigits,
+    maxFractionDigits: fractionDigits,
+  });
+  return `${percent} %`;
+}

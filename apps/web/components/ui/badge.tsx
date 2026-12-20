@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import type { DataMode } from "@/types/api";
+import type { DataMode, FreshnessState } from "@/types/api";
 
 export type Tone = "neutral" | "accent" | "info" | "positive" | "negative" | "warning";
 
@@ -49,6 +49,23 @@ export function DataModeBadge({ mode }: { mode: DataMode }) {
   ) : (
     <Badge tone="accent" dot title="Data from a live provider.">
       Live data
+    </Badge>
+  );
+}
+
+const FRESHNESS: Record<FreshnessState, { tone: Tone; label: string; title: string }> = {
+  LIVE: { tone: "positive", label: "Fresh", title: "Live data within its freshness window." },
+  STALE: { tone: "warning", label: "Stale", title: "Live data older than its freshness window." },
+  MOCK: { tone: "warning", label: "Simulated", title: "Deterministic simulation data." },
+  UNAVAILABLE: { tone: "negative", label: "No data", title: "No data could be obtained." },
+};
+
+/** Freshness of a market-data payload. Shown next to every value it qualifies. */
+export function FreshnessBadge({ state }: { state: FreshnessState }) {
+  const { tone, label, title } = FRESHNESS[state];
+  return (
+    <Badge tone={tone} dot title={title}>
+      {label}
     </Badge>
   );
 }

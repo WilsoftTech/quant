@@ -1,24 +1,46 @@
 """Versioned read-only API (v1).
 
-Phase 01 exposes no endpoint that places, cancels or confirms trades, moves funds, releases
-escrow or changes advertisements. A test enforces that only GET routes exist.
+No endpoint places, cancels or confirms trades, moves funds, releases escrow or changes
+advertisements. A test enforces that only GET routes exist.
 """
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
+from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Path
+from anyio import to_thread
+from fastapi import APIRouter, Path, Query
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.deps import Container
 from app.core.config import APP_VERSION, CURRENT_PHASE
 from app.core.errors import AppError, ErrorCode, ErrorResponse
+from app.domain.market import TradeDirection
 from app.domain.provider import ProviderHealth
 from app.schemas.common import ApiResponse, envelope
+from app.schemas.ingestion import (
+    AlertState,
+    AlertView,
+    IngestionStatus,
+    LatestSnapshot,
+    MarketHistory,
+)
 from app.schemas.markets import SupportedMarket
 from app.schemas.providers import ProviderSummary
 from app.schemas.system import IntegrationStatus, SafetyStatus, SystemInfo
+from app.services.ingestion.repository import HISTORY_MAX_POINTS, IngestionRepository
+from app.services.ingestion.views import (
+    alert_view,
+    history_point_view,
+    ingestion_status,
+    latest_snapshots,
+)
 from app.services.provider_registry import UnknownProviderError, configured_pairs
+
+logger = logging.getLogger("app.api")
 
 router = APIRouter()
 
@@ -28,7 +50,36 @@ _ERRORS: dict[int | str, dict[str, object]] = {
     429: {"model": ErrorResponse},
 }
 
+_STORAGE_ERRORS: dict[int | str, dict[str, object]] = {
+    422: {"model": ErrorResponse},
+    429: {"model": ErrorResponse},
+    503: {"model": ErrorResponse},
+}
+
 ProviderId = Annotated[str, Path(min_length=1, max_length=32, pattern=r"^[a-z][a-z0-9_-]*$")]
+PaymentMethodId = Annotated[str, Query(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
+
+
+def _repository(container: Container) -> IngestionRepository:
+    if container.repository is None:
+        raise AppError(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Snapshot storage is not configured (DATABASE_URL is not set).",
+            status_code=503,
+        )
+    return container.repository
+
+
+async def _read[T](call: Callable[[], T]) -> T:
+    """Run a blocking storage read off the event loop; storage faults become a generic 503."""
+
+    try:
+        return await to_thread.run_sync(call)
+    except SQLAlchemyError as exc:
+        logger.warning("storage read failed", extra={"error_class": type(exc).__name__})
+        raise AppError(
+            ErrorCode.SERVICE_UNAVAILABLE, "Snapshot storage is unavailable.", status_code=503
+        ) from exc
 
 
 @router.get(
@@ -42,7 +93,7 @@ async def system_info(container: Container) -> ApiResponse[SystemInfo]:
     active = container.registry.active()
     reserved = [
         ("telegram_alerts", "PHASE_05"),
-        ("coingecko", "PHASE_02"),
+        ("coingecko", "PHASE_03"),
         ("ai_intelligence", "PHASE_08"),
         ("merchant_automation", "PHASE_09"),
     ]
@@ -56,6 +107,7 @@ async def system_info(container: Container) -> ApiResponse[SystemInfo]:
         timezone=settings.app_timezone,
         default_pair=configured_pairs(settings)[0],
         docs_enabled=settings.docs_enabled,
+        ingestion_enabled=settings.ingestion_enabled,
         safety=SafetyStatus(),
         integrations=[
             IntegrationStatus(name=name, status="reserved_inactive", planned_phase=phase)
@@ -114,3 +166,81 @@ async def provider_health(
 async def supported_markets(container: Container) -> ApiResponse[list[SupportedMarket]]:
     markets = await container.markets.supported_markets()
     return envelope(markets, data_mode=container.registry.active().data_mode)
+
+
+@router.get(
+    "/ingestion/status",
+    response_model=ApiResponse[IngestionStatus],
+    tags=["ingestion"],
+    summary="Market-data ingestion scheduler state, freshness and active alerts",
+)
+async def get_ingestion_status(container: Container) -> ApiResponse[IngestionStatus]:
+    status = ingestion_status(container.ingestion, storage_configured=container.db is not None)
+    return envelope(status, data_mode=status.data_mode)
+
+
+@router.get(
+    "/markets/snapshots/latest",
+    response_model=ApiResponse[list[LatestSnapshot]],
+    tags=["markets"],
+    summary="Newest ingested snapshot per market slice (served from memory)",
+)
+async def get_latest_snapshots(container: Container) -> ApiResponse[list[LatestSnapshot]]:
+    snapshots = latest_snapshots(container.ingestion) if container.ingestion.config.enabled else []
+    return envelope(snapshots, data_mode=container.ingestion.data_mode)
+
+
+@router.get(
+    "/markets/history",
+    response_model=ApiResponse[MarketHistory],
+    tags=["markets"],
+    summary="Stored market summaries for one slice of the active provider, oldest first",
+    responses=_STORAGE_ERRORS,
+)
+async def get_market_history(
+    container: Container,
+    direction: TradeDirection,
+    payment_method: PaymentMethodId,
+    hours: Annotated[int, Query(ge=1, le=72)] = 24,
+) -> ApiResponse[MarketHistory]:
+    repository = _repository(container)
+    pair = configured_pairs(container.settings)[0]
+    provider = container.registry.active()
+    since = container.ingestion.now() - timedelta(hours=hours)
+    points = await _read(
+        lambda: repository.price_history(
+            provider_id=provider.provider_id,
+            pair=pair,
+            direction=direction,
+            payment_method_id=payment_method,
+            since=since,
+        )
+    )
+    history = MarketHistory(
+        pair=pair,
+        direction=direction,
+        payment_method_id=payment_method,
+        provider_id=provider.provider_id,
+        data_mode=provider.data_mode,
+        hours=hours,
+        truncated=len(points) >= HISTORY_MAX_POINTS,
+        points=[history_point_view(p) for p in points],
+    )
+    return envelope(history, data_mode=provider.data_mode)
+
+
+@router.get(
+    "/alerts",
+    response_model=ApiResponse[list[AlertView]],
+    tags=["alerts"],
+    summary="Provider and data-quality alerts, newest first",
+    responses=_STORAGE_ERRORS,
+)
+async def list_alerts(
+    container: Container,
+    state: AlertState = "active",
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> ApiResponse[list[AlertView]]:
+    repository = _repository(container)
+    alerts = await _read(lambda: repository.list_alerts(active_only=state == "active", limit=limit))
+    return envelope([alert_view(a) for a in alerts])
