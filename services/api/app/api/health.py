@@ -31,7 +31,9 @@ async def health(container: Container) -> HealthResponse:
     responses={503: {"model": ReadinessResponse, "description": "A mandatory dependency failed"}},
 )
 async def ready(container: Container, response: Response) -> ReadinessResponse:
-    report = await evaluate_readiness(container.settings, container.db, container.registry)
+    report = await evaluate_readiness(
+        container.settings, container.db, container.registry, container.ingestion
+    )
     if report.status != "ready":
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return report

@@ -42,12 +42,14 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         container = build_container(settings, transport=provider_transport)
         app.state.container = container
+        await container.ingestion.start()
         logger.info(
             "application started",
             extra={
                 "version": APP_VERSION,
                 "active_provider": container.registry.active_id,
                 "database_configured": container.db is not None,
+                "ingestion_enabled": settings.ingestion_enabled,
             },
         )
         try:
@@ -60,7 +62,7 @@ def create_app(
         title=f"{settings.app_name} API",
         version=APP_VERSION,
         description=(
-            "Read-only P2P market intelligence API (Phase 01 foundation). "
+            "Read-only P2P market intelligence API (Phase 02: live market-data ingestion). "
             "No endpoint places trades, moves funds or releases escrow."
         ),
         debug=settings.app_debug,

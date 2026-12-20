@@ -308,7 +308,7 @@ function SafetyPanel() {
   const system = useSystemStatus();
   const safety = system.data?.info.safety;
   return (
-    <Panel title="Safety posture" description="Enforced by the backend; not configurable in Phase 01">
+    <Panel title="Safety posture" description="Enforced by the backend; not configurable">
       {!safety ? (
         <LoadingState rows={2} />
       ) : (

@@ -9,7 +9,7 @@ from app.domain.provider import DataMode
 
 
 class SafetyStatus(BaseModel):
-    """Financial-mutation posture. All values are fixed in Phase 01."""
+    """Financial-mutation posture. All values are fixed; the platform is read-only."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -43,5 +43,6 @@ class SystemInfo(BaseModel):
     default_pair: TradingPair
     authentication: Literal["not_implemented"] = "not_implemented"
     docs_enabled: bool
+    ingestion_enabled: bool
     safety: SafetyStatus
     integrations: list[IntegrationStatus]

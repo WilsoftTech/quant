@@ -30,6 +30,8 @@ Intermediate results are **never** rounded. Rounding is applied only when a valu
 | Crypto quantity at a venue's scale | `round_crypto(v, scale, side)` | Binance P2P USDT asset scale is 2 |
 | Exchange-rate storage or display | `round_rate(v, scale)` | `4313.98765 → 4313.99` (scale 2) |
 | Percentage display | `ratio_to_percent(ratio)` | `0.012345 → 1.23` |
+| Snapshot storage (Phase 02 ingestion) | `fit_scale(v, column_scale)` in `app/domain/ingestion.py` | half-even, **only** if the value has more digits than the column: `4313.00` stays `4313.00`; a ratio `0.12345678905` becomes `0.1234567890` |
+| Browser display of API decimals | `formatDecimal` / `formatRatioAsPercent` in `apps/web/lib/format.ts` | string arithmetic, half-up for display only: `"4005.000000000000000000" → "4,005.00"`, `"0.978" → "97.8 %"` |
 
 ## 4. Rounding policies
 

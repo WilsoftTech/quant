@@ -67,6 +67,7 @@ export interface SystemInfo {
   default_pair: TradingPair;
   authentication: "not_implemented";
   docs_enabled: boolean;
+  ingestion_enabled: boolean;
   safety: SafetyStatus;
   integrations: IntegrationStatus[];
 }
@@ -136,4 +137,111 @@ export interface ReadinessReport {
   status: "ready" | "not_ready";
   checks: DependencyCheck[];
   timestamp: string;
+}
+
+/* --- Phase 02: market-data ingestion --------------------------------------------------- */
+
+export type TradeDirection = "USER_BUYS_ASSET" | "USER_SELLS_ASSET";
+export type CycleOutcome = "SUCCESS" | "PARTIAL" | "FAILED";
+export type SnapshotStatus = "OK" | "FAILED";
+export type AlertType = "PROVIDER_UNAVAILABLE" | "PROVIDER_RATE_LIMITED" | "DATA_STALE";
+export type AlertSeverity = "WARNING" | "CRITICAL";
+
+export interface AlertView {
+  alert_type: AlertType;
+  severity: AlertSeverity;
+  message: string;
+  opened_at: string;
+  resolved_at: string | null;
+  provider_id: string;
+}
+
+export interface RetentionView {
+  advertisement_days: number;
+  market_summary_days: number;
+  health_check_days: number;
+  alert_days: number;
+}
+
+export interface IngestionStatus {
+  enabled: boolean;
+  running: boolean;
+  provider_id: string;
+  data_mode: DataMode;
+  pair: TradingPair;
+  payment_method_ids: string[];
+  queries: number;
+  interval_seconds: number;
+  request_spacing_seconds: number;
+  ads_per_query: number;
+  flush_interval_seconds: number;
+  stale_after_seconds: number;
+  storage_configured: boolean;
+  running_since: string | null;
+  cycles_completed: number;
+  last_cycle_started_at: string | null;
+  last_cycle_finished_at: string | null;
+  last_cycle_outcome: CycleOutcome | null;
+  last_cycle_rate_limited: boolean;
+  consecutive_failed_cycles: number;
+  backoff_level: number;
+  next_cycle_at: string | null;
+  buffered_snapshots: number;
+  dropped_snapshots: number;
+  last_flush_at: string | null;
+  last_flush_failed: boolean;
+  retention: RetentionView;
+  last_retention: {
+    ran_at: string;
+    advertisements: number;
+    market_snapshots: number;
+    health_checks: number;
+    alerts: number;
+  } | null;
+  freshness_counts: Partial<Record<FreshnessState, number>>;
+  active_alerts: AlertView[];
+}
+
+/** Decimal fields are strings; never parse them with parseFloat. */
+export interface SnapshotSummary {
+  ad_count: number;
+  best_price: string | null;
+  worst_price: string | null;
+  total_available_quantity: string;
+  merchant_ad_count: number;
+}
+
+export interface AdvertisementView {
+  rank: number;
+  advertisement_id: string;
+  price: string;
+  available_quantity: string;
+  min_limit: string;
+  max_limit: string;
+  limit_unit: "ASSET" | "FIAT";
+  limit_unit_verified: boolean;
+  payment_method_ids: string[];
+  payment_window_minutes: number | null;
+  /** Keyed pseudonym. Advertiser nicknames are never exposed. */
+  advertiser_key: string;
+  is_merchant: boolean;
+  month_order_count: number | null;
+  month_completion_ratio: string | null;
+  positive_feedback_ratio: string | null;
+}
+
+export interface LatestSnapshot {
+  key: string;
+  pair: TradingPair;
+  direction: TradeDirection;
+  payment_method_id: string;
+  provider_id: string;
+  data_mode: DataMode;
+  freshness: DataFreshness;
+  truncated_by_provider: boolean;
+  summary: SnapshotSummary | null;
+  advertisements: AdvertisementView[];
+  last_attempt_at: string | null;
+  last_attempt_status: SnapshotStatus | null;
+  last_error_code: string | null;
 }

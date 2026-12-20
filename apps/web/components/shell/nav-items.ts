@@ -39,7 +39,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     icon: Activity,
     availability: "available",
     phase: "Phase 02",
-    description: "Supported markets and payment methods. Live advertisement feed in Phase 02.",
+    description: "Live advertisement feed per payment method, ingestion status and alerts.",
   },
   {
     href: "/opportunities",

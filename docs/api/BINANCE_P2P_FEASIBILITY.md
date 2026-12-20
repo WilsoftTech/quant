@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Verification date** | 2026-12-20 (live requests between 10:10 and 10:53 UTC) |
-| **Prepared for** | Wilsoft Quant, Phase 01 |
+| **Prepared for** | Wilsoft Quant, Phase 01 (Phase 02 polling evidence in §13) |
 | **Scope** | Read-only programmatic access to Binance P2P (C2C) market data for USDT/UGX |
 | **Verdict** | Public market data for USDT/UGX is **available and verified live** through the interfaces documented in Binance's official **P2P Skill**. Those interfaces are **not** part of the formal developer API reference, have **no published rate limits or SLA**, and their **commercial/redistribution terms are unresolved**. |
 
@@ -152,15 +152,15 @@ Mocked tests (`tests/test_providers.py`) replay these sanitized responses. They 
 
 ## 7. Rate limits
 
-* **Public Skill endpoints:** not documented anywhere reviewed. Treat as unknown and be conservative. Phase 01 makes no polling requests at all. Health probes are cached (`PROVIDER_HEALTH_CACHE_SECONDS`, default 60 s) and market availability is cached for `MARKET_DATA_MAX_AGE_SECONDS`.
+* **Public Skill endpoints:** not documented anywhere reviewed. Treat as unknown and be conservative. Phase 01 made no polling requests. Phase 02 polls at a measured ≈ 4.6 requests/min (§13). Health probes are cached (`PROVIDER_HEALTH_CACHE_SECONDS`, default 60 s) and market availability is cached for `MARKET_DATA_MAX_AGE_SECONDS`.
 * **Signed SAPI endpoints** (developer docs): each endpoint has an independent 12,000/min IP-weight limit and a 180,000/min UID-weight limit. Usage headers: `X-SAPI-USED-IP-WEIGHT-1M`, `X-SAPI-USED-UID-WEIGHT-1M`. `listUserOrderHistory` has weight 1. Exceeding a limit returns HTTP 429. Binance documents 418 (IP ban) for repeated violations on `/api`, and 403 for WAF rejections.
-* The adapter maps 429/418 to `PROVIDER_RATE_LIMITED`, 403 to `PROVIDER_UNAVAILABLE` ("blocked") and 5xx to `PROVIDER_UNAVAILABLE`. It never retries aggressively; Phase 02 adds backoff.
+* The adapter maps 429/418 to `PROVIDER_RATE_LIMITED`, 403 to `PROVIDER_UNAVAILABLE` ("blocked") and 5xx to `PROVIDER_UNAVAILABLE`. It never retries aggressively. Phase 02 ingestion adds jittered exponential backoff (§13).
 
 ## 8. Commercial usage considerations (unresolved)
 
 * The P2P Skill **code** is MIT-licensed. That licence covers the skill files, **not** Binance market data or the right to call the endpoints commercially.
 * No reviewed document states whether P2P advertisement data may be **stored long term**, **redistributed** to third parties, or used in a **paid multi-user SaaS** (Phase 10).
-* Advertiser nicknames are public on Binance, but they are personal data of third parties. Phase 01 fixtures anonymize them. Phase 02 should decide on retention and minimization before storing them.
+* Advertiser nicknames are public on Binance, but they are personal data of third parties. Phase 01 fixtures anonymize them. Phase 02 decided (ADR 0008): nicknames are never stored; a keyed HMAC pseudonym replaces them, ad-level rows are kept 7 days and summaries 90 days.
 * **Action required before Phase 10 (and recommended before Phase 02 stores history):** review the Binance Terms of Use and any API or data terms, and if unclear, obtain written confirmation from Binance (developer support, or the merchant account manager if one exists).
 
 ## 9. Risks
@@ -193,3 +193,20 @@ Mocked tests (`tests/test_providers.py`) replay these sanitized responses. They 
 ## 12. Readiness for Phase 02
 
 Live USDT/UGX market data access is **verified**. Phase 02 can proceed with these **conditions**: rate limits are unknown, the interface has no SLA, the limit unit is undocumented, and commercial terms are unresolved.
+
+## 13. Phase 02 update: continuous polling (2026-12-20)
+
+**Polling plan** ([ADR 0007](../decisions/0007-in-process-ingestion-scheduler.md)). Only the `ad-list` endpoint from §5.2 is polled. One cycle runs pair × payment methods (`MTNMobileMoney`, `airtelmoney`, `BANK`) × 2 directions = 6 requests, spaced 2 s apart, at most once per `INGESTION_INTERVAL_SECONDS` (default 60 s, minimum 30 s). No new endpoint, parameter or header was added; requests stay unauthenticated `GET`s with the honest client identification from Phase 01.
+
+**Failure behaviour.** A retryable error (timeout, 403, 418, 429, 5xx) ends the cycle at once, so a throttled interface is not hit five more times. After the n-th consecutive fully failed or rate-limited cycle the next one waits `interval × 2^n`, capped at `INGESTION_MAX_BACKOFF_SECONDS` (900 s) and then jittered down by up to 20 %, never below the interval. Normal cycles add up to 10 % jitter on top of the interval. Invalid responses are recorded per slice and the cycle continues. A rate limit opens a `PROVIDER_RATE_LIMITED` alert; three fully failed cycles open a CRITICAL `PROVIDER_UNAVAILABLE` alert. Failed slices are stored as `FAILED` and never replaced by mock data.
+
+**Live evidence (local host, 2026-12-20)**
+
+| Check | Result |
+|---|---|
+| `pytest -m live` | 5 passed, including a real ingestion cycle (6 of 6 slices) |
+| API with `MARKET_DATA_PROVIDER=binance`, `INGESTION_ENABLED=true` against local Postgres, 3 cycles | All 3 cycles `SUCCESS`, 6/6 slices each, 18 snapshots and 315 ad rows stored, no errors, no rate limiting, no alerts |
+| Cycle duration | 12–15 s (6 requests plus 5 × 2 s spacing) |
+| Effective load | each query every ≈ 78 s; ≈ 4.6 requests/min in total |
+
+**Still unknown:** the published rate limits (none were hit at this load), reachability from cloud egress IPs (§10 question 4: run `pytest -m live` from the deployment host before go-live), and the data-usage terms (§8). The terms review is a condition for long-term storage and for Phase 10, not a Phase 02 deliverable; storage is minimized until it is resolved.

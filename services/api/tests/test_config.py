@@ -121,3 +121,66 @@ def test_environment_variables_are_read(monkeypatch: pytest.MonkeyPatch) -> None
     settings = Settings(_env_file=None)
     assert settings.mock_data_enabled is True
     assert settings.default_fiat == "UGX"
+
+
+# --- Phase 02: ingestion ------------------------------------------------------------------
+
+DB_URL = "postgresql://user:pw@db.example/neondb_test"
+PSEUDONYM_KEY = "k" * 32
+
+
+def test_ingestion_is_off_by_default_with_conservative_defaults() -> None:
+    settings = make_settings()
+    assert settings.ingestion_enabled is False
+    assert settings.ingestion_interval_seconds == 60
+    assert settings.ingestion_payment_methods == ["MTNMobileMoney", "airtelmoney", "BANK"]
+    assert settings.ingestion_stale_after == 180
+    assert settings.advertisement_retention_days == 7
+    assert settings.market_summary_retention_days == 90
+
+
+def test_enabled_ingestion_needs_a_database_and_a_pseudonym_key() -> None:
+    with pytest.raises(ValidationError, match="requires DATABASE_URL"):
+        make_settings(ingestion_enabled=True, advertiser_pseudonym_key=PSEUDONYM_KEY)
+    with pytest.raises(ValidationError, match="ADVERTISER_PSEUDONYM_KEY"):
+        make_settings(ingestion_enabled=True, database_url=DB_URL)
+    with pytest.raises(ValidationError, match="ADVERTISER_PSEUDONYM_KEY"):
+        make_settings(
+            ingestion_enabled=True, database_url=DB_URL, advertiser_pseudonym_key="too-short"
+        )
+    settings = make_settings(
+        ingestion_enabled=True, database_url=DB_URL, advertiser_pseudonym_key=PSEUDONYM_KEY
+    )
+    assert settings.ingestion_enabled is True
+    assert PSEUDONYM_KEY not in repr(settings)
+
+
+def test_polling_interval_cannot_go_below_thirty_seconds() -> None:
+    with pytest.raises(ValidationError):
+        make_settings(ingestion_interval_seconds=29)
+    with pytest.raises(ValidationError):
+        make_settings(ingestion_request_spacing_seconds=0.1)
+
+
+def test_payment_methods_accept_csv_and_json_and_reject_bad_values() -> None:
+    assert make_settings(
+        ingestion_payment_methods="MTNMobileMoney, BANK"
+    ).ingestion_payment_methods == [
+        "MTNMobileMoney",
+        "BANK",
+    ]
+    assert make_settings(ingestion_payment_methods='["airtelmoney"]').ingestion_payment_methods == [
+        "airtelmoney"
+    ]
+    for bad in ("", "BANK,BANK", "MTN Mobile Money", "a;b"):
+        with pytest.raises(ValidationError):
+            make_settings(ingestion_payment_methods=bad)
+
+
+def test_stale_window_and_retention_must_be_consistent() -> None:
+    assert make_settings(ingestion_stale_after_seconds="").ingestion_stale_after == 180
+    assert make_settings(ingestion_stale_after_seconds=600).ingestion_stale_after == 600
+    with pytest.raises(ValidationError, match="INGESTION_STALE_AFTER_SECONDS"):
+        make_settings(ingestion_interval_seconds=120, ingestion_stale_after_seconds=60)
+    with pytest.raises(ValidationError, match="ADVERTISEMENT_RETENTION_DAYS"):
+        make_settings(advertisement_retention_days=30, market_summary_retention_days=10)
