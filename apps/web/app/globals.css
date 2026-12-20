@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+/*
+ * Wilsoft Quant design tokens. See DESIGN.md (single source of truth for values and usage).
+ * The interface is dark-only by design.
+ */
+@theme {
+  /* Surfaces */
+  --color-bg: #080c14;
+  --color-bg-elevated: #0d1420;
+  --color-surface: #131d2b;
+  --color-surface-hover: #182436;
+  --color-border: #243244;
+  --color-border-strong: #33455c;
+
+  /* Brand */
+  --color-accent: #00d4a0;
+  --color-accent-muted: #00d4a01f;
+  --color-info: #3b82f6;
+  --color-info-muted: #3b82f61f;
+
+  /* Text */
+  --color-fg: #f1f5f9;
+  --color-fg-muted: #94a3b8;
+  --color-fg-subtle: #64748b;
+
+  /* Semantic */
+  --color-positive: #22c55e;
+  --color-positive-muted: #22c55e1f;
+  --color-negative: #ef4444;
+  --color-negative-muted: #ef44441f;
+  --color-warning: #f59e0b;
+  --color-warning-muted: #f59e0b1f;
+
+  /* Typography (CSS variables provided by next/font in app/layout.tsx) */
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-space-grotesk), var(--font-geist), ui-sans-serif, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, "SFMono-Regular", monospace;
+
+  /* Radii */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+
+  /* Motion */
+  --ease-out-quant: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root {
+  color-scheme: dark;
+  --sidebar-width: 15rem;
+  --sidebar-width-collapsed: 4.25rem;
+  --topbar-height: 3.5rem;
+}
+
+html,
+body {
+  background-color: var(--color-bg);
+  color: var(--color-fg);
+}
+
+body {
+  font-family: var(--font-sans);
+  font-feature-settings: "ss01", "cv11";
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Financial figures: monospaced, tabular, never proportional. */
+.figure {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums slashed-zero;
+}
+
+/* Visible, consistent keyboard focus for every interactive element. */
+:where(a, button, [role="button"], input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+::selection {
+  background: var(--color-accent-muted);
+  color: var(--color-fg);
+}
+
+/* Subtle surface grid used behind the overview header. */
+.terminal-grid {
+  background-image:
+    linear-gradient(to right, rgb(36 50 68 / 0.35) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(36 50 68 / 0.35) 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: linear-gradient(to bottom, black, transparent 85%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

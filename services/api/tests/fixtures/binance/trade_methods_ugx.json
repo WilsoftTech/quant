@@ -1,0 +1,58 @@
+{
+  "code": "000000",
+  "message": null,
+  "messageDetail": null,
+  "data": [
+    {
+      "identifier": "airtelmoney",
+      "tradeMethodName": "Airtel Money",
+      "tradeMethodShortName": "Airtel Money"
+    },
+    {
+      "identifier": "MTNMobileMoney",
+      "tradeMethodName": "MTN Mobile Money",
+      "tradeMethodShortName": null
+    },
+    {
+      "identifier": "MoMoNew",
+      "tradeMethodName": "MoMo",
+      "tradeMethodShortName": null
+    },
+    {
+      "identifier": "BANK",
+      "tradeMethodName": "Bank Transfer",
+      "tradeMethodShortName": "Bank Transfer"
+    },
+    {
+      "identifier": "EquityBank",
+      "tradeMethodName": "Equity Bank",
+      "tradeMethodShortName": null
+    },
+    {
+      "identifier": "Chippercash",
+      "tradeMethodName": "Chipper Cash",
+      "tradeMethodShortName": "Chipper Cash"
+    },
+    {
+      "identifier": "StanbicBank",
+      "tradeMethodName": "Stanbic Bank",
+      "tradeMethodShortName": null
+    },
+    {
+      "identifier": "Mobiletopup",
+      "tradeMethodName": "Airtime Mobile Top-Up",
+      "tradeMethodShortName": "Airtime Mobile Top-Up"
+    },
+    {
+      "identifier": "Ecobank",
+      "tradeMethodName": "Ecobank",
+      "tradeMethodShortName": null
+    },
+    {
+      "identifier": "MpesaVodaphone",
+      "tradeMethodName": "M-pesa (Vodafone)",
+      "tradeMethodShortName": null
+    }
+  ],
+  "success": true
+}

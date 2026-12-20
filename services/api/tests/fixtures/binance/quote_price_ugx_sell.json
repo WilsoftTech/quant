@@ -1,0 +1,15 @@
+{
+  "code": "000000",
+  "message": null,
+  "messageDetail": null,
+  "data": {
+    "asset": "USDT",
+    "assetScale": 2,
+    "fiat": "UGX",
+    "fiatSymbol": "Sh",
+    "fiatScale": 2,
+    "price": 4445.88,
+    "priceScale": 2
+  },
+  "success": true
+}

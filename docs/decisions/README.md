@@ -1,0 +1,12 @@
+# Architecture Decision Records
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-modular-monolith.md) | Modular monolith, no distributed infrastructure | Accepted |
+| [0002](0002-provider-abstraction-no-silent-fallback.md) | Provider abstraction, read-only contract, no silent fallback | Accepted |
+| [0003](0003-decimal-numeric-precision.md) | Decimal arithmetic and NUMERIC storage for financial values | Accepted |
+| [0004](0004-binance-p2p-integration-surface.md) | Binance P2P integration surface: official P2P Skill public endpoints | Accepted (with conditions) |
+| [0005](0005-database-driver-and-neon-pooling.md) | psycopg 3, sync engine, Neon pooled/direct URLs | Accepted |
+| [0006](0006-authentication-deferred-private-deployment.md) | Authentication deferred; private deployment only | Accepted |
+
+New ADRs follow the same structure: Context → Decision → Consequences → Revisit when. Number them sequentially and never rewrite an accepted ADR; supersede it with a new one.

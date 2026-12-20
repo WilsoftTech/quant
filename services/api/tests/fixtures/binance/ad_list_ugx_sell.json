@@ -1,0 +1,137 @@
+{
+  "code": "000000",
+  "message": null,
+  "messageDetail": null,
+  "data": {
+    "items": [
+      {
+        "adNo": "200000000000000001",
+        "price": 4445.88,
+        "fiat": "UGX",
+        "fiatSymbol": "Sh",
+        "fiatScale": 2,
+        "asset": "USDT",
+        "assetScale": 2,
+        "priceScale": 2,
+        "minTransAmount": 562.31,
+        "maxTransAmount": 1124.63,
+        "tradableAmount": 5000.00,
+        "payTimeLimit": 30,
+        "tradeMethods": [
+          "Mobiletopup"
+        ],
+        "advertiser": {
+          "nickName": "advertiser_2_01",
+          "userType": "user",
+          "monthOrderCount": 4,
+          "monthFinishRate": 1.000,
+          "positiveRate": 1.00000000,
+          "merchantGroupMember": false
+        }
+      },
+      {
+        "adNo": "200000000000000002",
+        "price": 4345.12,
+        "fiat": "UGX",
+        "fiatSymbol": "Sh",
+        "fiatScale": 2,
+        "asset": "USDT",
+        "assetScale": 2,
+        "priceScale": 2,
+        "minTransAmount": 46.02,
+        "maxTransAmount": 1150.71,
+        "tradableAmount": 18485.24,
+        "payTimeLimit": 15,
+        "tradeMethods": [
+          "MTNMobileMoney"
+        ],
+        "advertiser": {
+          "nickName": "advertiser_2_02",
+          "userType": "user",
+          "monthOrderCount": 332,
+          "monthFinishRate": 1.000,
+          "positiveRate": 1.00000000,
+          "merchantGroupMember": false
+        }
+      },
+      {
+        "adNo": "200000000000000003",
+        "price": 4345.10,
+        "fiat": "UGX",
+        "fiatSymbol": "Sh",
+        "fiatScale": 2,
+        "asset": "USDT",
+        "assetScale": 2,
+        "priceScale": 2,
+        "minTransAmount": 69.04,
+        "maxTransAmount": 110.46,
+        "tradableAmount": 7930.90,
+        "payTimeLimit": 15,
+        "tradeMethods": [
+          "airtelmoney",
+          "MoMoNew",
+          "MTNMobileMoney"
+        ],
+        "advertiser": {
+          "nickName": "advertiser_2_03",
+          "userType": "user",
+          "monthOrderCount": 23,
+          "monthFinishRate": 1.000,
+          "positiveRate": 1.00000000,
+          "merchantGroupMember": false
+        }
+      },
+      {
+        "adNo": "200000000000000004",
+        "price": 4345.09,
+        "fiat": "UGX",
+        "fiatSymbol": "Sh",
+        "fiatScale": 2,
+        "asset": "USDT",
+        "assetScale": 2,
+        "priceScale": 2,
+        "minTransAmount": 28.76,
+        "maxTransAmount": 276.17,
+        "tradableAmount": 3074.00,
+        "payTimeLimit": 45,
+        "tradeMethods": [
+          "MTNMobileMoney"
+        ],
+        "advertiser": {
+          "nickName": "advertiser_2_04",
+          "userType": "user",
+          "monthOrderCount": 852,
+          "monthFinishRate": 0.979,
+          "positiveRate": 0.94794520,
+          "merchantGroupMember": false
+        }
+      },
+      {
+        "adNo": "200000000000000005",
+        "price": 4345.00,
+        "fiat": "UGX",
+        "fiatSymbol": "Sh",
+        "fiatScale": 2,
+        "asset": "USDT",
+        "assetScale": 2,
+        "priceScale": 2,
+        "minTransAmount": 23.01,
+        "maxTransAmount": 11507.47,
+        "tradableAmount": 4216.87,
+        "payTimeLimit": 15,
+        "tradeMethods": [
+          "MTNMobileMoney"
+        ],
+        "advertiser": {
+          "nickName": "advertiser_2_05",
+          "userType": "merchant",
+          "monthOrderCount": 344,
+          "monthFinishRate": 0.978,
+          "positiveRate": 0.99779573,
+          "merchantGroupMember": false
+        }
+      }
+    ]
+  },
+  "success": true
+}

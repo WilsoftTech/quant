@@ -1,0 +1,69 @@
+# Local development stack. Not a production deployment.
+# Usage: copy .env.example to .env, set LOCAL_POSTGRES_PASSWORD, then `docker compose up --build`.
+# All ports bind to 127.0.0.1 only: there is no authentication yet (see SECURITY.md).
+name: wilsoft-quant
+
+x-local-db-url: &local-db-url postgresql://wilsoft:${LOCAL_POSTGRES_PASSWORD:?Set LOCAL_POSTGRES_PASSWORD in .env}@db:5432/wilsoft_quant
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: wilsoft
+      POSTGRES_PASSWORD: ${LOCAL_POSTGRES_PASSWORD:?Set LOCAL_POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: wilsoft_quant
+    ports:
+      - "127.0.0.1:${LOCAL_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wilsoft -d wilsoft_quant"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    stop_grace_period: 20s
+
+  migrate:
+    build:
+      context: ./services/api
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DIRECT_DATABASE_URL: *local-db-url
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: ./services/api
+    env_file:
+      - path: ./services/api/.env
+        required: false
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_PORT: "8000"
+      DATABASE_URL: *local-db-url
+      CORS_ALLOWED_ORIGINS: '["http://localhost:3000"]'
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 15s
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        NEXT_PUBLIC_API_BASE_URL: http://localhost:8000/api/v1
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    stop_grace_period: 10s
+
+volumes:
+  db-data:
