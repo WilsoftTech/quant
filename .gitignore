@@ -30,3 +30,4 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+.neon
