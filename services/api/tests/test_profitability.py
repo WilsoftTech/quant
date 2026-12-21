@@ -607,3 +607,21 @@ def test_route_through_another_wallet_and_out_as_cash() -> None:
     assert p.total_costs == D("4200") + D("1000") + D("12500") + D("3674")
     used = {x.tariff.key for x in p.lines if x.tariff}
     assert AIRTEL_RECEIVE in used
+
+
+def test_a_fee_that_falls_with_the_amount_is_charged_on_the_settled_amount() -> None:
+    """Proceeds of 100.01 settle as 100, where this tariff still charges 100, not 0."""
+
+    receive = tariff(
+        MTN_RECEIVE,
+        S.WALLET_RECEIVE,
+        bracket("0", "100", fixed="100"),
+        bracket("100.01", "200"),
+        deduction=DEDUCTED,
+    )
+    market = facts(quantity=D(1), buy_price=D(99), sell_price=D("100.01"), sell_minimum=D(0))
+    free_send = tariff(MTN_SEND, S.WALLET_SEND, bracket())
+    costs = verified_costs(mtn_send=free_send, mtn_receive=receive)
+    gate, projection = assess_cycle(market, costs)
+    assert projection is None  # charging 0 instead would have shown a profit of 1
+    assert [b.code for b in gate.blockers] == [BlockerCode.INSUFFICIENT_BALANCE]

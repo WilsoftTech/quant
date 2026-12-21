@@ -106,7 +106,7 @@ Key API settings:
 | `INGESTION_FLUSH_INTERVAL_SECONDS` | `0` | `0` writes every cycle; e.g. `900` batches writes so Neon can scale to zero. |
 | `ADVERTISER_PSEUDONYM_KEY` | empty | HMAC key (≥ 32 characters). Nicknames are never stored. |
 | `ADVERTISEMENT_RETENTION_DAYS` / `MARKET_SUMMARY_RETENTION_DAYS` | `7` / `90` | Retention of ad-level rows / snapshot summaries. |
-| `OPPORTUNITY_MIN_NET_PROFIT` / `OPPORTUNITY_MIN_NET_RETURN_RATIO` / `OPPORTUNITY_MIN_COUNTERPARTY_SCORE` | `0` / `0` / `0` | Thresholds an opportunity must clear (fiat, ratio, score 0–1). |
+| `OPPORTUNITY_MIN_NET_PROFIT` / `OPPORTUNITY_MIN_NET_RETURN_RATIO` / `OPPORTUNITY_MIN_COUNTERPARTY_SCORE` | `0` / `0` / `0` | Thresholds (fiat, ratio, score 0–1). The score applies to every opportunity, the net thresholds only when net profit is known. |
 | `OPPORTUNITY_MAX_PER_RAIL_PAIR` / `OPPORTUNITY_RETENTION_DAYS` | `5` / `90` | Open opportunities per (buy rail, sell rail) / retention of ended ones. |
 | `LIVE_TRADING_ENABLED`, `WITHDRAWALS_ENABLED`, `PAYMENT_AUTOMATION_ENABLED` | `false` | **Setting any to `true` aborts startup.** |
 

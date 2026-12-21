@@ -48,7 +48,7 @@ Show whether a strategy would actually have made money, after costs, delays and 
 ## 6. Acceptance criteria
 - [ ] A backtest is reproducible bit for bit from its recorded inputs and seed (tested).
 - [ ] With zero failure probability, zero latency and the same cost profile, the backtest matches the Phase 03 evaluator exactly (tested).
-- [ ] Adding latency or failures never increases P&L in expectation (tested over seeds).
+- [ ] With prices held constant, adding failures or latency costs never increases P&L (tested over seeds). On recorded prices latency may help or hurt; results report both.
 - [ ] All metrics are Decimal, with documented formulas and rounding.
 - [ ] A forward paper-trading run of at least several days, reported with its limitations.
 - [ ] Full verification list passes.

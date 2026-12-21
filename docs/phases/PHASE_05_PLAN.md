@@ -51,7 +51,7 @@ Tell the operator, quickly and without noise, when a net-profitable opportunity 
 * No alert claims profit for an opportunity whose costs are unknown (gross-only opportunities are not alerted, or are clearly marked).
 
 ## 6. Acceptance criteria
-- [ ] One opportunity produces exactly one "new" message and at most one "expired" message (tested).
+- [ ] One opportunity that passes the alert rules and delivery limits produces exactly one "new" message and at most one "expired" message; a suppressed one produces none (tested).
 - [ ] Rate limits and the hourly cap hold under a burst of opportunities (tested with an injected clock).
 - [ ] A Telegram outage never blocks ingestion or the opportunity engine.
 - [ ] The bot token never appears in logs, errors or API responses (tested).

@@ -21,6 +21,7 @@ from app.database.session import Database
 from app.domain.opportunity import Evaluation, Profitability
 from app.domain.opportunity_lifecycle import EndReason, OpportunityState, TrackedOpportunity
 from app.domain.profitability import LEGACY_GATE, ResolvedCosts
+from app.domain.provider import DataMode
 
 #: Rows deleted per retention statement.
 RETENTION_BATCH_SIZE: Final = 5000
@@ -225,11 +226,22 @@ class OpportunityRepository:
             if deleted < RETENTION_BATCH_SIZE:
                 return total
 
-    def merchant_history(self, advertiser_key: str) -> MerchantHistory | None:
-        """Aggregate the stored ad snapshots of one advertiser (bounded by ad retention)."""
+    def merchant_history(
+        self, advertiser_key: str, *, provider_id: str, data_mode: DataMode
+    ) -> MerchantHistory | None:
+        """Aggregate the stored ad snapshots of one advertiser (bounded by ad retention).
+
+        Only snapshots of the given provider and mode count: simulated and live observations
+        are never mixed or passed off as each other.
+        """
 
         ad, snap = AdvertisementSnapshot, MarketSnapshot
         joined = select(ad, snap).join(snap, snap.id == ad.snapshot_id)
+        matching = (
+            ad.advertiser_key == advertiser_key,
+            snap.provider_id == provider_id,
+            snap.data_mode == data_mode.value,
+        )
         aggregate = (
             select(
                 func.count(ad.id),
@@ -242,13 +254,9 @@ class OpportunityRepository:
             )
             .select_from(ad)
             .join(snap, snap.id == ad.snapshot_id)
-            .where(ad.advertiser_key == advertiser_key)
+            .where(*matching)
         )
-        latest = (
-            joined.where(ad.advertiser_key == advertiser_key)
-            .order_by(snap.observed_at.desc(), ad.id.desc())
-            .limit(1)
-        )
+        latest = joined.where(*matching).order_by(snap.observed_at.desc(), ad.id.desc()).limit(1)
         with self._db.transaction() as session:
             counts = session.execute(aggregate).one()
             newest = session.execute(latest).first()

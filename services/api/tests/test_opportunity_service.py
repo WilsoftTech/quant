@@ -15,7 +15,7 @@ import pytest
 
 from app.domain.costs import CostBook
 from app.domain.ingestion import plan_queries
-from app.domain.market import TradeDirection
+from app.domain.market import MarketAdvertisement, TradeDirection
 from app.domain.opportunity import Profitability, Thresholds
 from app.domain.opportunity_lifecycle import EndReason, OpportunityState, TrackedOpportunity
 from app.domain.profitability import BlockerCode, ResolvedCosts
@@ -53,6 +53,8 @@ class FakeOpportunityRepository(OpportunityRepository):
         self.closed: list[EndReason] = []
         self.profiles: list[str] = []
         self.fail = False
+        self.close_fails = False
+        self.purges: list[datetime] = []
 
     def upsert(self, items: Sequence[TrackedOpportunity]) -> int:
         if self.fail:
@@ -63,6 +65,9 @@ class FakeOpportunityRepository(OpportunityRepository):
         return len(items)
 
     def close_open(self, ended_at: datetime, reason: EndReason) -> int:
+        if self.close_fails:
+            raise ConnectionError("database down")
+        assert not self.writes, "closing after a write could end this process's own rows"
         self.closed.append(reason)
         return 2
 
@@ -72,6 +77,7 @@ class FakeOpportunityRepository(OpportunityRepository):
         return True
 
     def purge(self, cutoff: datetime) -> int:
+        self.purges.append(cutoff)
         return 0
 
 
@@ -376,3 +382,108 @@ async def test_a_failing_listener_never_breaks_ingestion() -> None:
     report = await ingestion.run_cycle()
     assert report.succeeded == 4
     assert ingestion.state.cycles_completed == 1
+
+
+async def test_closing_the_previous_run_is_retried_before_the_first_write() -> None:
+    provider, ingestion, engine, repository, clock = build()
+    profitable_market(provider)
+    repository.close_fails = True
+    await engine.start()
+    await ingestion.run_cycle()
+    assert repository.closed == []
+    assert repository.writes == []  # nothing is stored while old rows may still be open
+    assert engine.state.last_flush_failed
+    assert engine.pending_writes == 1
+
+    repository.close_fails = False
+    clock.advance(60)
+    await ingestion.run_cycle()
+    clock.advance(60)
+    await ingestion.run_cycle()
+    assert repository.closed == [EndReason.ENGINE_RESTARTED]  # exactly once
+    assert len(repository.rows) == 1
+    assert not engine.state.last_flush_failed
+
+
+async def test_retention_runs_hourly_even_when_nothing_changes() -> None:
+    _, ingestion, engine, repository, clock = build()
+    await ingestion.run_cycle()  # an empty market: nothing to write
+    assert repository.writes == []
+    assert len(repository.purges) == 1
+    clock.advance(1800)
+    await engine.flush()
+    assert len(repository.purges) == 1
+    clock.advance(1800)
+    await engine.flush()
+    assert len(repository.purges) == 2
+
+
+async def test_an_ended_opportunity_is_never_shown_open_while_its_write_waits() -> None:
+    provider, ingestion, engine, repository, clock = build(flush_interval=900)
+    profitable_market(provider)
+    await ingestion.run_cycle()
+    (first,) = engine.active()
+    profitable_market(provider, sell_price="3690")
+    clock.advance(60)
+    await ingestion.run_cycle()
+    stored = repository.rows[first.id]
+    assert stored.state.is_open  # storage lags behind the engine
+    found = engine.find(first.id)
+    assert found is not None
+    assert found.state is OpportunityState.INVALIDATED
+    assert engine.present(stored).state is OpportunityState.INVALIDATED
+
+
+async def test_newer_snapshots_do_not_refresh_an_old_evaluation() -> None:
+    provider, ingestion, engine, _, clock = build(cost=verified_book())
+    profitable_market(provider)
+    await ingestion.run_cycle()
+    old = dict(engine.state.open)
+    clock.advance(400)  # beyond the stale threshold
+    await ingestion.run_cycle()
+    engine.state.open = old  # new snapshots have arrived, the engine has not evaluated them yet
+    assert engine.active() == []
+    (item,) = old.values()
+    assert BlockerCode.DATA_NOT_FRESH in blockers(engine.present(item))
+
+
+async def test_every_cost_set_behind_a_stored_result_is_recorded() -> None:
+    provider, ingestion, engine, repository, clock = build(cost=verified_book())
+    profitable_market(provider)
+    repository.fail = True
+    await ingestion.run_cycle()
+    first = engine.costs.current().fingerprint
+    versions = [approved(t, 2) if t.key == MTN_SEND else approved(t) for t in tariffs()]
+    cost_store(engine).book = book(versions, [approved(settlement())])
+    clock.advance(60)
+    await ingestion.run_cycle()
+    second = engine.costs.current().fingerprint
+    assert first != second
+    repository.fail = False
+    await engine.flush()
+    assert repository.profiles == [first, second]
+
+
+async def test_current_merchants_use_fresh_slices_and_the_newest_statistics() -> None:
+    provider, ingestion, engine, _, clock = build()
+
+    def listing(method: str, orders: int) -> MarketAdvertisement:
+        item = market_ad(f"ad-{method}", BUY, "3700", method, nickname="same-trader")
+        statistics = item.merchant.model_copy(update={"month_order_count": orders})
+        return item.model_copy(update={"merchant": statistics})
+
+    provider.script = {(BUY, MTN): [listing(MTN, 100)], (BUY, AIRTEL): [listing(AIRTEL, 100)]}
+    await ingestion.run_cycle()
+    # MTN refreshes, Airtel keeps its older (still fresh) snapshot.
+    clock.advance(60)
+    provider.script[(BUY, MTN)] = [listing(MTN, 105)]
+    mtn_only = next(s for s in ingestion.latest() if s.query.payment_method_id == AIRTEL)
+    kept = mtn_only.last_ok
+    await ingestion.run_cycle()
+    mtn_only.last_ok = kept
+    (merchant,) = current_merchants(engine)
+    assert merchant.month_order_count == 105
+    assert merchant.listings == 2
+
+    clock.advance(400)
+    assert current_merchants(engine) == []

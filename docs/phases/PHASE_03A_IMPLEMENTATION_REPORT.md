@@ -66,9 +66,9 @@ The current withdrawal-tax law was **not** confirmed: the 2025 Excise Duty amend
 |---|---|
 | `ruff format --check .`, `ruff check .` | Clean |
 | `mypy` (strict) | No issues in 99 files |
-| `pytest`, without database | **301 passed** |
+| `pytest`, without database | **311 passed** |
 | `pytest -m database`, throwaway local PostgreSQL 17 databases | **38 passed** (12 + 6 + 20), including migration round trip and model parity |
-| `pnpm typecheck`, `lint`, `test`, `build` | Pass, clean, **62 passed**, 14 pages built |
+| `pnpm typecheck`, `lint`, `test`, `build` | Pass, clean, **71 passed**, 14 pages built |
 | `alembic upgrade head`, `current`, `check` on Neon `production` (operator approval) | `0003` → `0004_verified_tariffs (head)`, no drift. No opportunities were stored, so no net figure was cleared. |
 | `docker compose config -q` | Valid |
 | Headless Chrome, real tariffs, mock market data | Desktop and 390 px render; no console errors |
@@ -79,6 +79,17 @@ One database test failed once in the final run. It read the history before the e
 * `pytest -m live` (5 tests) and the dependency audits were not run. No dependency changed.
 * A blocked or passed opportunity was not seen in a browser, because the mock market has no positive spread. Component and API tests cover both.
 * The Docker images were not rebuilt.
+
+### Review of Phase 03 (PR #4)
+CodeRabbit's 23 findings on PR #4 were read after it had been merged. Two no longer applied after Phase 03A: fees that fall as the amount rises, and a wrong path in the example profile. The other 21 are fixed on this branch: 17 in code, tests or settings documentation, 4 in the data model and phase plans. The most important:
+* A clock set back could store an end before the detection and block every later save.
+* Opportunities of a previous process stayed open when the database was down at start-up.
+* An ended opportunity could be shown as open until the next save, and newer snapshots could make an old result look fresh.
+* Retention stopped while nothing changed.
+* Stale merchants were listed as current, and simulated merchant history could be labelled live.
+* Rounding could exceed a fiat limit or the capital ceiling by less than 1 UGX.
+
+Each behavioural fix in the engine has a test that fails on the previous code. The merchant-history fix is covered by a database test.
 
 ### Required test coverage
 

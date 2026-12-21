@@ -23,7 +23,7 @@ describe("Opportunities board", () => {
     });
     expect(await screen.findAllByText("Engine idle")).toHaveLength(2);
     expect(screen.getByText(/INGESTION_ENABLED=true/)).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Active opportunities" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Active opportunities/ })).not.toBeInTheDocument();
     expect(screen.getByText(/never places orders/)).toBeInTheDocument();
   });
 

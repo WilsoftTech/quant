@@ -156,9 +156,9 @@ One row per detected opportunity, upserted (`ON CONFLICT (public_id)`) only when
 | `end_reason` | `varchar(32)` null | `DATA_STALE`, `AD_GONE`, `NO_LONGER_QUALIFIES`, `ENGINE_RESTARTED`; CHECK set ⇔ ended |
 | `details` | `jsonb` | the full evaluation: both legs (ad as observed, observation times, counterparty scores), cost lines, size bounds, warnings and the evaluation count. Decimals are JSON **strings**. |
 
-Indexes: `ix_opportunities_state`, `ix_opportunities_detected_at`. **Retention: ended opportunities 90 days** (`OPPORTUNITY_RETENTION_DAYS`, purged hourly in batches by the engine). Open rows are never purged.
+Indexes: `ix_opportunities_state`, `ix_opportunities_detected_at`. **Retention: ended opportunities 90 days** (`OPPORTUNITY_RETENTION_DAYS`, purged hourly in batches by the engine, also when nothing changes). Open rows are never purged.
 
-Why no foreign key to `advertisement_snapshots`: ad-level rows are purged after 7 days, opportunities are kept 90. The `details` document holds the exact ad values the evaluation used, which together with the cost-profile hash is enough to recompute every number.
+Why no foreign key to `advertisement_snapshots`: ad-level rows are purged after 7 days, opportunities are kept 90. The `details` document holds the exact ad values the evaluation used, and `cost_profiles.composition` names the exact settlement-profile and tariff versions behind the cost hash. Those versions are kept, so every number can be recomputed. Phase 03 rows are the exception: only the hash of their TOML file was stored, not its content.
 
 Merchant scores are **not** stored: they are a pure function of the statistics already in `advertisement_snapshots` and are computed on read (ADR 0011).
 

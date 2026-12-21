@@ -26,12 +26,14 @@ from app.domain.opportunity import (
     evaluate_cycle,
     find_opportunities,
     qualifies,
+    rank,
     top_per_rail_pair,
 )
 from app.domain.opportunity_lifecycle import (
     EndReason,
     MarketView,
     OpportunityState,
+    TrackedOpportunity,
     advance,
 )
 from app.domain.precision import quantize
@@ -462,3 +464,55 @@ def test_material_change_is_persisted_and_open_ones_are_never_displaced() -> Non
     assert set(step.open) == {repriced.key}  # the better newcomer waits: the pair is full
     (changed,) = step.changed
     assert changed.evaluation.buy.ad.price == D("3690")
+
+
+def test_fiat_limits_hold_after_the_amount_is_rounded() -> None:
+    fiat = LimitUnit.FIAT
+    # 1.00 USDT costs 3,700.37 and settles as 3,701 UGX: above a maximum of 3,700.50.
+    capped = evaluate(
+        ad("b1", price="3700.37", min_limit="1", max_limit="3700.50", unit=fiat),
+        ad("s1", price="3760", min_limit="0.01"),
+    )
+    assert capped is not None
+    assert capped.quantity == D("0.99")
+    assert capped.fiat_paid <= D("3700.50")
+    # 1.00 USDT sells for 3,760.40 and settles as 3,760 UGX: below a minimum of 3,760.20.
+    buy = ad("b1", price="3700", available="1", min_limit="0.01")
+    sell = ad("s1", price="3760.40", min_limit="3760.20", max_limit="100000", unit=fiat)
+    assert evaluate(buy, sell) is None
+    whole = sell.model_copy(update={"min_limit": D("3760")})
+    assert evaluate(buy, whole) is not None
+
+
+def test_spread_and_ranking_keep_every_digit() -> None:
+    evaluation = evaluate(
+        ad("b1", price="1000000000000"), ad("s1", price="1999999999999.999999999999999999")
+    )
+    assert evaluation is not None
+    assert evaluation.gross_spread_ratio == D("0.9999999999")
+    low, high = D("100000000000000000000000000000"), D("100000000000000000000000000010")
+    worse = evaluation.model_copy(update={"key": "a", "gross_profit": low})
+    better = evaluation.model_copy(update={"key": "b", "gross_profit": high})
+    assert rank([worse, better]) == [better, worse]
+
+
+def test_an_end_is_never_earlier_than_the_detection() -> None:
+    evaluation = evaluate(ad("b1", price="3700"), ad("s1", price="3760"))
+    assert evaluation is not None
+    item = TrackedOpportunity(
+        id="1",
+        state=OpportunityState.DETECTED,
+        evaluation=evaluation,
+        detected_at=T0,
+        last_evaluated_at=T0,
+    )
+    view = MarketView(fresh_slices=frozenset(), listed_ads=frozenset())
+    result = advance(
+        {item.key: item},
+        {},
+        view,
+        now=T0 - timedelta(minutes=5),  # the clock was set back
+        max_per_rail_pair=1,
+        new_id=lambda: "2",
+    )
+    assert result.changed[0].ended_at == T0

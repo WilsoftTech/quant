@@ -213,16 +213,24 @@ def make_leg(
 # ----------------------------------------------------------------------------------------
 
 
-def _limit_in_asset(value: Decimal, unit: LimitUnit, price: Decimal) -> Decimal:
+def _limit_in_asset(
+    value: Decimal, unit: LimitUnit, price: Decimal, minor_units: int, side: SettlementSide
+) -> Decimal:
+    """A limit as a quantity. ``side``: RECEIVE floors a maximum, PAY raises a minimum.
+
+    Settled amounts are whole minor units, so a fiat limit between two of them binds at the
+    stricter one. Otherwise rounding the amount could step over the limit.
+    """
+
     if unit is LimitUnit.ASSET:
         return value
     with financial_context():
-        return value / price
+        return round_fiat(value, minor_units, side) / price
 
 
-def _floor_ratio(numerator: Decimal, denominator: Decimal) -> Decimal:
+def _spread_ratio(buy_price: Decimal, sell_price: Decimal) -> Decimal:
     with financial_context():
-        return quantize(numerator / denominator, RATIO_STORAGE_SCALE, ROUND_FLOOR)
+        return quantize((sell_price - buy_price) / buy_price, RATIO_STORAGE_SCALE, ROUND_FLOOR)
 
 
 def evaluate_cycle(
@@ -258,6 +266,7 @@ def evaluate_cycle(
         costs, buy_rail, sell_rail, asset=pair.asset, fiat=pair.fiat, minor_units=minor
     )
     warnings: list[EvaluationWarning] = []
+    floor, ceiling = SettlementSide.RECEIVE, SettlementSide.PAY
 
     # --- size: the largest quantity every known bound allows -------------------------------
     with financial_context():
@@ -265,18 +274,18 @@ def evaluate_cycle(
             (buy.ad.available_quantity * limits.max_ad_share, SizeBound.BUY_AD_QUANTITY),
             (sell.ad.available_quantity * limits.max_ad_share, SizeBound.SELL_AD_QUANTITY),
             (
-                _limit_in_asset(buy.ad.max_limit, buy.ad.limit_unit, buy_price),
+                _limit_in_asset(buy.ad.max_limit, buy.ad.limit_unit, buy_price, minor, floor),
                 SizeBound.BUY_AD_LIMIT,
             ),
             (
-                _limit_in_asset(sell.ad.max_limit, sell.ad.limit_unit, sell_price),
+                _limit_in_asset(sell.ad.max_limit, sell.ad.limit_unit, sell_price, minor, floor),
                 SizeBound.SELL_AD_LIMIT,
             ),
         ]
         if limits.max_payment is not None:
             bounds.append(
                 (
-                    limits.max_payment / buy_price,
+                    round_fiat(limits.max_payment, minor, floor) / buy_price,
                     SizeBound.CAPITAL_CEILING
                     if limits.payment_limited_by_capital
                     else SizeBound.SEND_RAIL_LIMIT,
@@ -294,9 +303,12 @@ def evaluate_cycle(
     upper = min(value for value, _ in bounds)
     size_bound_by = tuple(bound for value, bound in bounds if value == upper)
     quantity = quantize(upper, asset_scale, ROUND_FLOOR)
+    sell_minimum = _limit_in_asset(
+        sell.ad.min_limit, sell.ad.limit_unit, sell_price, minor, ceiling
+    )
     minimum = max(
-        _limit_in_asset(buy.ad.min_limit, buy.ad.limit_unit, buy_price),
-        _limit_in_asset(sell.ad.min_limit, sell.ad.limit_unit, sell_price),
+        _limit_in_asset(buy.ad.min_limit, buy.ad.limit_unit, buy_price, minor, ceiling),
+        sell_minimum,
     )
     if quantity <= 0 or quantity < minimum:
         return None
@@ -306,7 +318,7 @@ def evaluate_cycle(
         fiat_paid = round_fiat(quantity * buy_price, minor, SettlementSide.PAY)
         fiat_received = round_fiat(quantity * sell_price, minor, SettlementSide.RECEIVE)
         gross_profit = fiat_received - fiat_paid
-    gross_spread_ratio = _floor_ratio(sell_price - buy_price, buy_price)
+    gross_spread_ratio = _spread_ratio(buy_price, sell_price)
 
     # --- net result: only the gate may produce one -------------------------------------------
     limits_verified = buy.ad.limit_unit_verified and sell.ad.limit_unit_verified
@@ -325,7 +337,7 @@ def evaluate_cycle(
             quantity=quantity,
             buy_available=buy.ad.available_quantity,
             sell_available=sell.ad.available_quantity,
-            sell_minimum=_limit_in_asset(sell.ad.min_limit, sell.ad.limit_unit, sell_price),
+            sell_minimum=sell_minimum,
             limits_verified=limits_verified,
             counterparty_orders=(buy.ad.month_order_count, sell.ad.month_order_count),
         ),
@@ -447,7 +459,7 @@ def rank(evaluations: Iterable[Evaluation]) -> list[Evaluation]:
         evaluations,
         key=lambda e: (
             e.profitability is not Profitability.NET_PROFITABLE,
-            -e.ranking_value,
+            e.ranking_value.copy_negate(),  # unary minus would round to the ambient context
             e.key,
         ),
     )

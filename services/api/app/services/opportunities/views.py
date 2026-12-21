@@ -22,7 +22,7 @@ from app.schemas.opportunities import (
 )
 from app.services.ingestion.views import advertisement_view
 from app.services.opportunities.repository import MerchantHistory
-from app.services.opportunities.service import OpportunityService
+from app.services.opportunities.service import FRESH_STATES, OpportunityService
 
 
 def _leg_view(leg: Leg) -> LegView:
@@ -135,9 +135,12 @@ def engine_status(service: OpportunityService) -> OpportunityEngineStatus:
 
 
 def current_merchants(service: OpportunityService) -> list[MerchantSummaryView]:
-    """Advertisers in the newest snapshots held in memory, best score first."""
+    """Advertisers in the fresh snapshots held in memory, best score first.
 
-    latest: dict[str, AdvertisementRecord] = {}
+    Statistics come from each advertiser's most recent observation.
+    """
+
+    latest: dict[str, tuple[datetime, AdvertisementRecord]] = {}
     listings: dict[str, int] = defaultdict(int)
     directions: dict[str, set[TradeDirection]] = defaultdict(set)
     rails: dict[str, set[str]] = defaultdict(set)
@@ -145,9 +148,12 @@ def current_merchants(service: OpportunityService) -> list[MerchantSummaryView]:
         record = query_state.last_ok
         if record is None or record.status is not SnapshotStatus.OK:
             continue
+        if service.ingestion.freshness(record).state not in FRESH_STATES:
+            continue
         for ad in record.advertisements:
             key = ad.advertiser_key
-            latest[key] = ad
+            if key not in latest or record.observed_at > latest[key][0]:
+                latest[key] = (record.observed_at, ad)
             listings[key] += 1
             directions[key].add(record.query.direction)
             rails[key].add(record.query.payment_method_id)
@@ -167,7 +173,7 @@ def current_merchants(service: OpportunityService) -> list[MerchantSummaryView]:
             directions=sorted(directions[key]),
             payment_method_ids=sorted(rails[key]),
         )
-        for key, ad in latest.items()
+        for key, (_, ad) in latest.items()
     ]
     return sorted(views, key=lambda v: (-v.score.score, v.advertiser_key))
 

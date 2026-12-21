@@ -458,7 +458,12 @@ async def get_merchant(
     advertiser_key: AdvertiserKey, container: Container
 ) -> ApiResponse[MerchantDetailView]:
     repository = _opportunity_repository(container)
-    history = await _read(lambda: repository.merchant_history(advertiser_key))
+    ingestion = container.ingestion
+    history = await _read(
+        lambda: repository.merchant_history(
+            advertiser_key, provider_id=ingestion.provider_id, data_mode=ingestion.data_mode
+        )
+    )
     if history is None:
         raise AppError(
             ErrorCode.NOT_FOUND, "No stored observations for this advertiser.", status_code=404

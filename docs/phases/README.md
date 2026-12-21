@@ -25,7 +25,7 @@ Wilsoft Quant is built in ten phases ([ROADMAP.md](../../ROADMAP.md)). Each phas
 4. **Report.** `PHASE_NN_IMPLEMENTATION_REPORT.md` lists what was delivered, the commands actually run with their real results, what was not verified, known limitations and readiness for the next phase (AGENTS.md §7).
 
 ## Rules that apply to every phase
-* The read-only posture and the prohibitions in AGENTS.md §3 hold in every phase. Phase 09 is the only planned exception, limited to documented ad-management endpoints with per-action human confirmation, and it requires a superseding ADR first. Withdrawals, transfers, escrow release and payment automation stay forbidden in all phases.
+* The read-only posture and the prohibitions in AGENTS.md §3 hold in every phase. Two exceptions are planned, and each needs an operator-approved rule change and an ADR first: signed read-only GET requests for account history (Phase 07), and ad management (Phase 09). Phase 09 is limited to documented ad-management endpoints with per-action human confirmation, and it requires a superseding ADR first. Withdrawals, transfers, escrow release and payment automation stay forbidden in all phases.
 * Decimal only, conservative rounding, NUMERIC storage (AGENTS.md §4).
 * No invented provider capabilities: anything not verified in official documentation is `UNKNOWN` and recorded in `docs/api/`.
 * Every market-derived output carries its data mode (`LIVE`, `MOCK`, `PAPER`) and freshness.

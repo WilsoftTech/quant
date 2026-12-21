@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from app.database.session import Database
 from app.domain.ingestion import pseudonymize_advertiser
 from app.domain.opportunity_lifecycle import EndReason, OpportunityState, TrackedOpportunity
+from app.domain.provider import DataMode, FreshnessState
 from app.services.ingestion.repository import IngestionRepository
 from app.services.opportunities.repository import OpportunityRepository
 from tests.conftest import client_for, make_settings
@@ -53,7 +54,6 @@ def repository(migrated: Database) -> Iterator[OpportunityRepository]:  # noqa: 
 
 def tracked(public_id: str = ID_1, *, cost: bool = True) -> TrackedOpportunity:
     from app.domain.opportunity import evaluate_cycle
-    from app.domain.provider import DataMode, FreshnessState
     from tests.opportunity_helpers import PAIR
 
     evaluation = evaluate_cycle(
@@ -151,7 +151,7 @@ def test_merchant_history_aggregates_pseudonymous_observations(
         ]
     )
     key = pseudonymize_advertiser(KEY, "binance", "nick-4313.00")
-    history = repository.merchant_history(key)
+    history = repository.merchant_history(key, provider_id="binance", data_mode=DataMode.LIVE)
     assert history is not None
     assert history.ad_observations == 2
     assert history.snapshots == 2
@@ -160,7 +160,13 @@ def test_merchant_history_aggregates_pseudonymous_observations(
     assert history.directions == ("USER_BUYS_ASSET",)
     assert history.payment_method_ids == ("MTNMobileMoney",)
     assert history.month_completion_ratio == Decimal("0.978")
-    assert repository.merchant_history("f" * 32) is None
+    for other_key, provider, mode in (
+        ("f" * 32, "binance", DataMode.LIVE),
+        (key, "binance", DataMode.MOCK),  # simulated and live history never mix
+        (key, "mock", DataMode.LIVE),
+    ):
+        found = repository.merchant_history(other_key, provider_id=provider, data_mode=mode)
+        assert found is None
 
 
 def test_opportunities_end_to_end_with_recorded_binance_data(

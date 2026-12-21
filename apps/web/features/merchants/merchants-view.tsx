@@ -69,7 +69,7 @@ export function MerchantsView({ client = apiClient }: { client?: ApiClient }) {
               onSelect={setSelected}
             />
           </Panel>
-          <Panel title="History" description="Stored observations (7-day window)">
+          <Panel title="History" description="Stored observations">
             {selected ? (
               <MerchantDetail key={selected} client={client} advertiserKey={selected} />
             ) : (
@@ -77,6 +77,15 @@ export function MerchantsView({ client = apiClient }: { client?: ApiClient }) {
             )}
           </Panel>
         </div>
+      )}
+
+      {resource.data && (
+        <p className="text-right text-[11px] text-fg-subtle">
+          Last updated {formatDateTime(resource.updatedAt)}
+          {resource.status === "error" && (
+            <span className="text-warning"> · refresh failed, showing previous result</span>
+          )}
+        </p>
       )}
     </div>
   );
@@ -92,7 +101,7 @@ function MerchantTable({
   onSelect: (key: string) => void;
 }) {
   if (merchants.length === 0) {
-    return <EmptyState title="No counterparties yet">Waiting for the first ingestion cycle.</EmptyState>;
+    return <EmptyState title="No counterparties yet">No fresh snapshot lists a counterparty.</EmptyState>;
   }
   return (
     <div className="overflow-x-auto">
@@ -159,7 +168,9 @@ function MerchantDetail({ client, advertiserKey }: { client: ApiClient; advertis
   );
   const detail = useApiResource(loader);
   if (detail.status === "loading") return <LoadingState rows={3} />;
-  if (detail.status === "error" && !detail.data) return <ErrorState error={detail.error} />;
+  if (detail.status === "error" && !detail.data) {
+    return <ErrorState error={detail.error} onRetry={() => void detail.refresh()} />;
+  }
   const d = detail.data;
   if (!d) return null;
   return (

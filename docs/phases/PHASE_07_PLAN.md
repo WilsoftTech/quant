@@ -66,6 +66,7 @@ Trustworthy books for the operator's real P2P activity: every UGX and USDT movem
 
 ## 7. Prerequisites and open questions
 * **Read-only, IP-restricted Binance API key** (cross-phase prerequisite in ROADMAP.md): needs explicit approval and a fixed egress IP.
+* **Operator-approved change to AGENTS.md §3**, which today forbids every signed Binance request: allow signed, read-only GET requests in the account-history module only.
 * Statement export formats from MTN MoMo, Airtel Money and the bank: **UNKNOWN** until the operator provides samples.
 * Valuation source for USDT/UGX (P2P mid, reference price): an accounting-policy decision for the ADR.
 * `hypothesis` for property-based tests, a crypto library for column encryption: dependency approval.

@@ -9,7 +9,7 @@ import { Panel, Stat } from "@/components/ui/panel";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { useApiResource } from "@/hooks/use-api-resource";
 import { apiClient, type ApiClient } from "@/lib/api/client";
-import { formatDateTime, formatDecimal, formatRatioAsPercent, humanize } from "@/lib/format";
+import { formatDateTime, formatDecimal, formatRatioAsPercent, humanize, plainDecimal } from "@/lib/format";
 import type {
   EvaluationWarning,
   LegView,
@@ -52,8 +52,9 @@ export function fiat(value: string | null | undefined): string {
  */
 export function returnPercent(value: string | null | undefined): string {
   if (value === null || value === undefined) return "—";
-  const match = /^(-?\d+)\.(\d{4})\d*$/.exec(value.trim());
-  return formatRatioAsPercent(match ? `${match[1]}.${match[2]}` : value, 2);
+  const plain = plainDecimal(value);
+  const match = /^(-?\d+)\.(\d{4})\d*$/.exec(plain);
+  return formatRatioAsPercent(match ? `${match[1]}.${match[2]}` : plain, 2);
 }
 
 export function OpportunitiesView({ client = apiClient }: { client?: ApiClient }) {

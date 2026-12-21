@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatDecimal, formatRatioAsPercent } from "@/lib/format";
+import { formatDecimal, formatRatioAsPercent, plainDecimal } from "@/lib/format";
 
 describe("formatDecimal (string math, never floats)", () => {
   it.each([
@@ -19,8 +19,21 @@ describe("formatDecimal (string math, never floats)", () => {
   });
 
   it("passes unknown formats through and renders missing values as a dash", () => {
-    expect(formatDecimal("1E+3")).toBe("1E+3");
+    expect(formatDecimal("NaN")).toBe("NaN");
     expect(formatDecimal(null)).toBe("—");
+  });
+});
+
+describe("plainDecimal", () => {
+  it.each([
+    ["1.000E-7", "0.0000001000"],
+    ["-2.5e-3", "-0.0025"],
+    ["1E+3", "1000"],
+    ["12.5E+1", "125"],
+    ["0E-18", "0.000000000000000000"],
+    ["0.978", "0.978"],
+  ])("%s -> %s", (value, expected) => {
+    expect(plainDecimal(value)).toBe(expected);
   });
 });
 
@@ -31,6 +44,7 @@ describe("formatRatioAsPercent", () => {
     ["1", "100.0 %"],
     ["0", "0.0 %"],
     ["0.0005", "0.1 %"],
+    ["1.000E-7", "0.0 %"],
   ])("%s -> %s", (value, expected) => {
     expect(formatRatioAsPercent(value)).toBe(expected);
   });
