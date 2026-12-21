@@ -5,6 +5,10 @@ import type {
   ApiErrorBody,
   IngestionStatus,
   LatestSnapshot,
+  MerchantDetailView,
+  MerchantSummaryView,
+  OpportunityEngineStatus,
+  OpportunityView,
   ProviderHealth,
   ProviderSummary,
   ReadinessReport,
@@ -123,6 +127,16 @@ export function createApiClient(baseUrl: string = publicConfig.apiBaseUrl, fetch
       get<ApiEnvelope<LatestSnapshot[]>>("/markets/snapshots/latest", options),
     alerts: (state: "active" | "all" = "active", options?: RequestOptions) =>
       get<ApiEnvelope<AlertView[]>>(`/alerts?state=${state}`, options),
+    opportunities: (state: "active" | "all" = "active", options?: RequestOptions) =>
+      get<ApiEnvelope<OpportunityView[]>>(`/opportunities?state=${state}`, options),
+    opportunity: (id: string, options?: RequestOptions) =>
+      get<ApiEnvelope<OpportunityView>>(`/opportunities/${encodeURIComponent(id)}`, options),
+    opportunityEngine: (options?: RequestOptions) =>
+      get<ApiEnvelope<OpportunityEngineStatus>>("/opportunities/engine", options),
+    merchants: (options?: RequestOptions) =>
+      get<ApiEnvelope<MerchantSummaryView[]>>("/merchants", options),
+    merchant: (advertiserKey: string, options?: RequestOptions) =>
+      get<ApiEnvelope<MerchantDetailView>>(`/merchants/${encodeURIComponent(advertiserKey)}`, options),
   };
 }
 

@@ -31,3 +31,6 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .neon
+
+# Operator cost profiles hold real tariffs and are never committed (Phase 03)
+services/api/cost_profiles/*.local.toml

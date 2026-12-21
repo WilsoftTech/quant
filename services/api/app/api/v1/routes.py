@@ -29,6 +29,14 @@ from app.schemas.ingestion import (
     MarketHistory,
 )
 from app.schemas.markets import SupportedMarket
+from app.schemas.opportunities import (
+    CostProfileStatus,
+    MerchantDetailView,
+    MerchantSummaryView,
+    OpportunityEngineStatus,
+    OpportunityListState,
+    OpportunityView,
+)
 from app.schemas.providers import ProviderSummary
 from app.schemas.system import IntegrationStatus, SafetyStatus, SystemInfo
 from app.services.ingestion.repository import HISTORY_MAX_POINTS, IngestionRepository
@@ -37,6 +45,14 @@ from app.services.ingestion.views import (
     history_point_view,
     ingestion_status,
     latest_snapshots,
+)
+from app.services.opportunities.repository import OpportunityRepository
+from app.services.opportunities.views import (
+    cost_profile_status,
+    current_merchants,
+    engine_status,
+    merchant_detail,
+    opportunity_view,
 )
 from app.services.provider_registry import UnknownProviderError, configured_pairs
 
@@ -58,6 +74,18 @@ _STORAGE_ERRORS: dict[int | str, dict[str, object]] = {
 
 ProviderId = Annotated[str, Path(min_length=1, max_length=32, pattern=r"^[a-z][a-z0-9_-]*$")]
 PaymentMethodId = Annotated[str, Query(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
+OpportunityId = Annotated[
+    str,
+    Path(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
+]
+AdvertiserKey = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
+
+_STORAGE_LOOKUP_ERRORS: dict[int | str, dict[str, object]] = {
+    404: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
+    429: {"model": ErrorResponse},
+    503: {"model": ErrorResponse},
+}
 
 
 def _repository(container: Container) -> IngestionRepository:
@@ -93,7 +121,7 @@ async def system_info(container: Container) -> ApiResponse[SystemInfo]:
     active = container.registry.active()
     reserved = [
         ("telegram_alerts", "PHASE_05"),
-        ("coingecko", "PHASE_03"),
+        ("coingecko", "PHASE_04"),
         ("ai_intelligence", "PHASE_08"),
         ("merchant_automation", "PHASE_09"),
     ]
@@ -244,3 +272,118 @@ async def list_alerts(
     repository = _repository(container)
     alerts = await _read(lambda: repository.list_alerts(active_only=state == "active", limit=limit))
     return envelope([alert_view(a) for a in alerts])
+
+
+# --- Phase 03: arbitrage and profitability engine ----------------------------------------
+
+
+def _opportunity_repository(container: Container) -> OpportunityRepository:
+    if container.opportunity_repository is None:
+        raise AppError(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Opportunity storage is not configured (DATABASE_URL is not set).",
+            status_code=503,
+        )
+    return container.opportunity_repository
+
+
+@router.get(
+    "/opportunities",
+    response_model=ApiResponse[list[OpportunityView]],
+    tags=["opportunities"],
+    summary="Arbitrage opportunities: active ones from memory, or recent history from storage",
+    responses=_STORAGE_ERRORS,
+)
+async def list_opportunities(
+    container: Container,
+    state: OpportunityListState = "active",
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> ApiResponse[list[OpportunityView]]:
+    engine = container.opportunities
+    now = container.ingestion.now()
+    stale_after = container.ingestion.config.stale_after_seconds
+    if state == "active":
+        items = engine.active()[:limit]
+    else:
+        repository = _opportunity_repository(container)
+        items = await _read(lambda: repository.list_recent(open_only=False, limit=limit))
+    views = [opportunity_view(i, now=now, stale_after_seconds=stale_after) for i in items]
+    return envelope(views, data_mode=container.ingestion.data_mode)
+
+
+@router.get(
+    "/opportunities/engine",
+    response_model=ApiResponse[OpportunityEngineStatus],
+    tags=["opportunities"],
+    summary="Opportunity engine state, thresholds and cost-profile summary",
+)
+async def get_opportunity_engine(container: Container) -> ApiResponse[OpportunityEngineStatus]:
+    status = engine_status(container.opportunities)
+    return envelope(status, data_mode=status.data_mode)
+
+
+@router.get(
+    "/opportunities/{opportunity_id}",
+    response_model=ApiResponse[OpportunityView],
+    tags=["opportunities"],
+    summary="One opportunity with its full cost breakdown",
+    responses=_STORAGE_LOOKUP_ERRORS,
+)
+async def get_opportunity(
+    opportunity_id: OpportunityId, container: Container
+) -> ApiResponse[OpportunityView]:
+    item = container.opportunities.find(opportunity_id)
+    if item is None and container.opportunity_repository is not None:
+        repository = container.opportunity_repository
+        item = await _read(lambda: repository.get(opportunity_id))
+    if item is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Unknown opportunity.", status_code=404)
+    view = opportunity_view(
+        item,
+        now=container.ingestion.now(),
+        stale_after_seconds=container.ingestion.config.stale_after_seconds,
+    )
+    return envelope(view, data_mode=view.data_mode)
+
+
+@router.get(
+    "/cost-profile",
+    response_model=ApiResponse[CostProfileStatus],
+    tags=["opportunities"],
+    summary="The operator's active cost profile and the costs that are still unknown",
+)
+async def get_cost_profile(container: Container) -> ApiResponse[CostProfileStatus]:
+    return envelope(cost_profile_status(container.opportunities))
+
+
+@router.get(
+    "/merchants",
+    response_model=ApiResponse[list[MerchantSummaryView]],
+    tags=["merchants"],
+    summary="Advertisers in the newest snapshots with their reliability score (pseudonymous)",
+)
+async def list_merchants(container: Container) -> ApiResponse[list[MerchantSummaryView]]:
+    merchants = (
+        current_merchants(container.opportunities) if container.ingestion.config.enabled else []
+    )
+    return envelope(merchants, data_mode=container.ingestion.data_mode)
+
+
+@router.get(
+    "/merchants/{advertiser_key}",
+    response_model=ApiResponse[MerchantDetailView],
+    tags=["merchants"],
+    summary="Stored history and reliability score of one pseudonymous advertiser",
+    responses=_STORAGE_LOOKUP_ERRORS,
+)
+async def get_merchant(
+    advertiser_key: AdvertiserKey, container: Container
+) -> ApiResponse[MerchantDetailView]:
+    repository = _opportunity_repository(container)
+    history = await _read(lambda: repository.merchant_history(advertiser_key))
+    if history is None:
+        raise AppError(
+            ErrorCode.NOT_FOUND, "No stored observations for this advertiser.", status_code=404
+        )
+    view = merchant_detail(history, window_days=container.settings.advertisement_retention_days)
+    return envelope(view, data_mode=container.ingestion.data_mode)

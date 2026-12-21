@@ -12,7 +12,10 @@ from app.services.health_records import make_health_recorder
 from app.services.ingestion.repository import IngestionRepository
 from app.services.ingestion.service import IngestionService, build_ingestion_service
 from app.services.markets import MarketService
-from app.services.provider_registry import ProviderRegistry, build_registry
+from app.services.opportunities.cost_profile import load_cost_profile
+from app.services.opportunities.repository import OpportunityRepository
+from app.services.opportunities.service import OpportunityService, build_opportunity_service
+from app.services.provider_registry import ProviderRegistry, build_registry, configured_pairs
 
 
 @dataclass(slots=True)
@@ -23,9 +26,16 @@ class AppContainer:
     markets: MarketService
     repository: IngestionRepository | None
     ingestion: IngestionService
+    opportunity_repository: OpportunityRepository | None
+    opportunities: OpportunityService
+
+    async def start(self) -> None:
+        await self.opportunities.start()
+        await self.ingestion.start()
 
     async def aclose(self) -> None:
         await self.ingestion.stop()
+        await self.opportunities.stop()
         await self.registry.aclose()
         if self.db is not None:
             self.db.dispose()
@@ -49,11 +59,23 @@ def build_container(
     )
     markets = MarketService(registry, cache_seconds=settings.market_data_max_age_seconds)
     repository = IngestionRepository(db) if db is not None else None
+    ingestion = build_ingestion_service(settings, registry, repository)
+    # Fail closed: a configured but unreadable or invalid cost profile stops start-up.
+    profile = (
+        load_cost_profile(settings.cost_profile_path, configured_pairs(settings)[0])
+        if settings.cost_profile_path
+        else None
+    )
+    opportunity_repository = OpportunityRepository(db) if db is not None else None
     return AppContainer(
         settings=settings,
         db=db,
         registry=registry,
         markets=markets,
         repository=repository,
-        ingestion=build_ingestion_service(settings, registry, repository),
+        ingestion=ingestion,
+        opportunity_repository=opportunity_repository,
+        opportunities=build_opportunity_service(
+            settings, ingestion, opportunity_repository, profile
+        ),
     )

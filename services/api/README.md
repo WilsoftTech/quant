@@ -19,10 +19,12 @@ Ingestion is off by default (`INGESTION_ENABLED=false`). See the root README and
 | Package | Responsibility |
 |---|---|
 | `app/core` | Settings (fail-closed validation), logging with redaction, error contract, middleware |
-| `app/domain` | Pure domain: Decimal precision, currencies, money, market models, provider types, ingestion rules (query plan, summaries, pseudonyms, backoff, staleness, alert conditions) |
+| `app/domain` | Pure domain: Decimal precision, currencies, money, market models, provider types, ingestion rules (query plan, summaries, pseudonyms, backoff, staleness, alert conditions), costs, opportunity evaluation and lifecycle, merchant score |
 | `app/providers` | `MarketDataProvider` contract, mock provider, Binance P2P adapter |
 | `app/services` | Provider registry, health cache, readiness, market service, container |
 | `app/services/ingestion` | Scheduler loop, snapshot repository (storage, history, alerts, retention), API views |
+| `app/services/opportunities` | Cost-profile loader, opportunity engine (cycle listener, lifecycle, batched persistence, retention), repository, API views |
+| `cost_profiles/` | Cost-profile format example (fictitious values). Real profiles: `*.local.toml`, git-ignored (ADR 0009) |
 | `app/database` | SQLAlchemy types (NUMERIC), models, session |
 | `app/api`, `app/schemas` | HTTP routes and response schemas |
 | `migrations/` | Alembic (reversible) |

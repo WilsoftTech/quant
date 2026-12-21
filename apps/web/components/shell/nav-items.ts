@@ -45,9 +45,9 @@ export const NAV_ITEMS: readonly NavItem[] = [
     href: "/opportunities",
     label: "Opportunities",
     icon: Target,
-    availability: "planned",
+    availability: "available",
     phase: "Phase 03",
-    description: "USDT arbitrage detection with full cost and net profitability analysis.",
+    description: "Buy-then-sell cycles with a full cost breakdown; gross only until costs are known.",
   },
   {
     href: "/portfolio",
@@ -77,9 +77,9 @@ export const NAV_ITEMS: readonly NavItem[] = [
     href: "/merchants",
     label: "Merchants",
     icon: Store,
-    availability: "planned",
+    availability: "available",
     phase: "Phase 03",
-    description: "Merchant reliability scoring from completion rates and order history.",
+    description: "Pseudonymous counterparties with a reliability score from 30-day statistics.",
   },
   {
     href: "/alerts",

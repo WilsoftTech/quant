@@ -178,7 +178,7 @@ Mocked tests (`tests/test_providers.py`) replay these sanitized responses. They 
 
 1. Do Binance's terms permit storing and redistributing P2P advertisement data in a commercial, multi-user product?
 2. What rate limits apply to the public `/bapi/c2c/v1/public/c2c/agent/*` endpoints?
-3. Is `minTransAmount`/`maxTransAmount` officially denominated in the asset? (Observed: yes.)
+3. Is `minTransAmount`/`maxTransAmount` officially denominated in the asset? (Observed: yes. Still not documented after the Phase 03 review, §14.)
 4. Do the public endpoints remain reachable from Oracle Cloud (and Cloudflare Tunnel egress) IP ranges?
 5. Does the signed `POST /sapi/v1/c2c/agent/ads/search` work with a **read-only** API key for a non-merchant account? Does it support UGX, and what are its weights?
 6. The Skill recommends a `User-Agent: binance-wallet/1.0.0 (Skill)` header for its own generated code. Wilsoft Quant identifies itself honestly instead. Does Binance require or prefer a specific client identification?
@@ -210,3 +210,25 @@ Live USDT/UGX market data access is **verified**. Phase 02 can proceed with thes
 | Effective load | each query every ≈ 78 s; ≈ 4.6 requests/min in total |
 
 **Still unknown:** the published rate limits (none were hit at this load), reachability from cloud egress IPs (§10 question 4: run `pytest -m live` from the deployment host before go-live), and the data-usage terms (§8). The terms review is a condition for long-term storage and for Phase 10, not a Phase 02 deliverable; storage is minimized until it is resolved.
+
+## 14. Phase 03 update: limit-unit review (2026-12-20)
+
+**Question:** in which unit are the public `ad-list` fields `minTransAmount` / `maxTransAmount` expressed? The engine sizes opportunities with them, so a wrong unit would mis-size every cycle.
+
+**Official documentation re-read** (raw files of the Binance P2P Skill on GitHub: `SKILL.md`, `references/agent-sapi-api.md`, `references/authentication.md`):
+
+| Field | What the documentation says | Unit stated? |
+|---|---|---|
+| `minTransAmount`, `maxTransAmount` (public `ad-list`) | Not mentioned in any file. | **No** |
+| `minSingleTransAmount`, `maxSingleTransAmount` (signed SAPI: ad detail, post/update ad) | `agent-sapi-api.md` §3.1: "Min fiat per order" / "Max fiat per order". `SKILL.md` ad parameter reference: "Min/Max per-order fiat amount". | Yes: **fiat**, but for different, signed-endpoint fields |
+| `surplusAmount` (signed ad detail) | "Remaining amount"; the skill's output templates print it as `{surplusAmount} {asset}`. | Implied **asset** |
+| `tradableQuantity` (signed ad detail) | "Tradable quantity". | No |
+| `dynamicMaxSingleTransAmount`, `tradableAmount` | Not mentioned. | No |
+
+No documented example pairs limit values with a price, so the documentation cannot settle the question.
+
+**Conclusion:** the unit of the public `minTransAmount` / `maxTransAmount` is still **undocumented**. The signed-endpoint limits are fiat, which shows that Binance's own per-order limits *can* be fiat, but the public fields are different fields. The live observation of §3 (`minTransAmount × price ≈` the fiat limit shown in the Binance UI, i.e. asset units) remains the only evidence. `limit_unit_verified` therefore stays `false`; it is changed only on documentary evidence or a live comparison recorded here.
+
+**How the engine copes:** limits are used as asset limits, but never alone. The ad's available quantity, the rail limits and the capital ceiling also bound the size. Every opportunity carries `limits_verified: false` and the `LIMIT_UNIT_UNVERIFIED` warning in the API and the UI. If Binance ever documents the fields as fiat, the adapter only has to set `limit_unit = FIAT`; the evaluator already divides fiat limits by the ad's price (tested).
+
+**Next evidence to collect:** a manual check of a few ads in the Binance UI (limit shown in UGX against `minTransAmount × price`), recorded with the date and ad numbers. This is not automated, because the UI is not an integration surface.
