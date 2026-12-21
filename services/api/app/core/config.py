@@ -19,8 +19,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.domain.currency import get_crypto_asset, get_fiat_currency
 
-APP_VERSION: Final = "0.3.0"
-CURRENT_PHASE: Final = "PHASE_03"
+APP_VERSION: Final = "0.3.1"
+CURRENT_PHASE: Final = "PHASE_03A"
 
 #: Hosts the Binance adapter may contact. Prevents a mis-set base URL from sending traffic
 #: (or, in future phases, credentials) to an arbitrary host.
@@ -137,10 +137,7 @@ class Settings(BaseSettings):
     alert_retention_days: int = Field(default=90, ge=1, le=730)
 
     # --- Arbitrage and profitability engine (Phase 03) -------------------------------------
-    #: Operator-maintained TOML cost profile (fees, rail charges, limits). Unset: every
-    #: opportunity is GROSS_ONLY because its costs are unknown (docs/decisions/0009).
-    cost_profile_path: str | None = None
-    #: A cycle is NET_PROFITABLE only above this net profit (fiat) and return ratio.
+    #: A gated cycle is an opportunity only above this projected net profit and return.
     opportunity_min_net_profit: Decimal = Field(default=Decimal(0), ge=0)
     opportunity_min_net_return_ratio: Decimal = Field(default=Decimal(0), ge=0, le=1)
     #: Cycles whose weaker counterparty scores below this (0..1) are ignored. 0: no filter.
@@ -195,7 +192,6 @@ class Settings(BaseSettings):
         "ai_model",
         "openapi_enabled",
         "ingestion_stale_after_seconds",
-        "cost_profile_path",
         mode="before",
     )
     @classmethod

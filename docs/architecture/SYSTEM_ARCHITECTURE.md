@@ -1,4 +1,4 @@
-# System Architecture (Phase 03)
+# System Architecture (Phase 03A)
 
 ## 1. Shape: a modular monolith
 
@@ -12,12 +12,14 @@
    ├─ core/           settings, logging + redaction, errors, middleware
    ├─ services/       provider registry, readiness, markets, health records,
    │                  ingestion/ (in-process scheduler, repository, read models),
-   │                  opportunities/ (cost profile loader, engine, repository, views)
+   │                  costs/ (tariff store, imports, reviews, simulator),
+   │                  opportunities/ (engine, repository, views)
    ├─ providers/      MarketDataProvider contract
    │    ├─ mock.py        deterministic simulation (explicit opt-in)
    │    └─ binance/       public P2P Skill endpoints (read-only)
    ├─ domain/         pure financial model: Decimal, Money, rates, directions,
-   │                  costs, opportunity evaluation and lifecycle, merchant score
+   │                  tariffs, profitability gate, opportunity evaluation and
+   │                  lifecycle, merchant score
    └─ database/       SQLAlchemy 2 (sync engine, psycopg 3) + Alembic
           │
           ▼
@@ -97,7 +99,7 @@ There are no queues, caches, workers or separate services. Market-data ingestion
                │ in-memory latest slices only (no provider call, no DB read)
                ▼
    fresh slices ─▶ domain.opportunity.find_opportunities (every buy ad × sell ad, every rail pair)
-               │       evaluate_cycle: size, cash flows, costs from the cost profile, warnings
+               │       evaluate_cycle: size, cash flows, profitability gate (§6b), warnings
                │       qualifies: thresholds + counterparty score (domain.merchant)
                ▼
    domain.opportunity_lifecycle.advance ─▶ DETECTED / ACTIVE / EXPIRED / INVALIDATED
@@ -108,11 +110,33 @@ There are no queues, caches, workers or separate services. Market-data ingestion
 ```
 
 * **Starts with ingestion:** the engine is enabled exactly when ingestion is. It adds no provider traffic.
-* **Cost profile:** an operator TOML file loaded once at start-up, fail closed, hash recorded in `cost_profiles` ([ADR 0009](../decisions/0009-operator-cost-profiles.md)). Without one, every result is gross only.
+* **Costs:** verified tariffs and the approved settlement profile, loaded from the database (§6b). Without them every result is gross only.
 * **Start-up:** rows left open by a previous process are closed with `ENGINE_RESTARTED`; the in-memory state starts empty.
 * **Isolation:** a failing engine never breaks ingestion. Listener exceptions are logged and swallowed, and a failed flush keeps changes buffered (capped at 2,000).
-* **Reads:** `/opportunities?state=active` and `/opportunities/engine` read memory and re-check freshness at read time. `/opportunities?state=all`, `/opportunities/{id}` (fallback for ended ones) and `/merchants/{key}` read the database. `/merchants` and `/cost-profile` read memory.
+* **Reads:** `/opportunities?state=active` and `/opportunities/engine` read memory and re-check freshness at read time. `/opportunities?state=all`, `/opportunities/{id}` (fallback for ended ones) and `/merchants/{key}` read the database. `/merchants` reads memory. Every read passes the profitability gate again.
 * Definition, lifecycle and retention: [ADR 0010](../decisions/0010-opportunity-definition-lifecycle.md). Merchant score: [ADR 0011](../decisions/0011-merchant-reliability-score.md). Formulas: FINANCIAL_PRECISION.md §8.
+
+## 6b. Costs and the profitability gate (Phase 03A)
+
+```text
+ cost_profiles/tariffs/*.toml ──import──▶ tariff_versions, tariff_brackets  (PENDING_VERIFICATION)
+ operator's *.local.toml ───────import──▶ settlement_profiles               (PENDING_VERIFICATION)
+ operator command verify / reject ──────▶ cost_reviews                      (append-only)
+                                              │
+                       CostService (reloads periodically; too old ⇒ unusable)
+                                              ▼
+                       CostBook ─▶ ResolvedCosts (as of today)
+                                              ▼
+   market facts ─▶ domain.profitability.assess_cycle ─▶ BLOCKED + reasons   (no number)
+                                              │      └▶ PASSED + projection
+                                              ▼
+                       opportunities ─▶ recheck at every read ─▶ API ─▶ UI
+```
+
+* **Single gate:** only `domain/profitability.py` computes net figures. New consumers (alerts, AI) must use `OpportunityService`, which applies it.
+* **Writes** happen only through `scripts/cost_profiles.py`, run by the operator. The API stays GET-only.
+* **Reads:** `/cost-profiles` (summary and per-pair status), `/cost-profiles/tariffs/{key}` (brackets, evidence, history), `/cost-profiles/simulation` (costs only, never a profit).
+* Design: [ADR 0012](../decisions/0012-verified-tariffs-and-profitability-gate.md). Formulas: FINANCIAL_PRECISION.md §9.
 
 ## 7. Frontend
 
@@ -120,7 +144,8 @@ There are no queues, caches, workers or separate services. Market-data ingestion
 * `SystemStatusProvider` polls `/system/info` and the active provider's health every 30 s. It feeds the top bar indicators and the overview page.
 * Every market-data view shows a `DataModeBadge`. Mock mode also shows a simulation banner.
 * The markets page polls `/ingestion/status` and `/markets/snapshots/latest` every 15 s (memory reads). Each slice shows a `FreshnessBadge`, the last failed attempt if any, and active alerts. Decimal strings are formatted with string arithmetic (`lib/format.ts`), never `parseFloat`.
-* `/opportunities` polls `/opportunities/engine` and `/opportunities?state=active` every 15 s; each card shows profitability (net or *gross only*), data mode, freshness, warnings and an expandable cost breakdown. `/merchants` polls `/ingestion/status` and `/merchants` every 30 s and loads a counterparty's stored history on selection.
+* `/opportunities` polls `/opportunities/engine` and `/opportunities?state=active` every 15 s; each card shows projected net, or that net is withheld and why, data mode, freshness, warnings and an expandable cost breakdown. `/merchants` polls `/ingestion/status` and `/merchants` every 30 s and loads a counterparty's stored history on selection.
+* `/settings/cost-profiles` shows every tariff with its brackets, source, status, history and the review commands, plus a cost simulator.
 * Planned sections render an explicit "Planned · Phase N" page with no data.
 
 ## 8. Runtime and deployment (current)
@@ -136,4 +161,4 @@ There are no queues, caches, workers or separate services. Market-data ingestion
 * The client IP behind a proxy or tunnel is the proxy's IP (`proxy_headers` disabled), so rate limiting is effectively global behind Cloudflare. Revisit with trusted-proxy configuration at deployment.
 * The sync DB engine runs in worker threads. Phase 02 ingestion writes about 6 snapshots (≈ 105 ad rows) per ≈ 78 s cycle in one transaction, far below what this design handles; revisit only on measured need (ADR 0005).
 * Ingestion is single-instance and in-process (ADR 0007). Running several API processes with ingestion on would duplicate polling and writes, and each process would run its own opportunity engine, closing the other's open rows at start-up.
-* The engine evaluates every buy ad against every sell ad: with 3 rails and 20 ads per slice that is at most 3 × 3 × 20 × 20 = 3,600 pure-Decimal evaluations per cycle (most stop at the price check), well inside one cycle interval.
+* The engine evaluates every buy ad against every sell ad: with 3 rails and 20 ads per slice that is at most 3 × 3 × 20 × 20 = 3,600 pure-Decimal evaluations per cycle. Measured with all 3,600 profitable before costs: about 0.4 s blocked and 0.55 s with verified costs, once per cycle on the event loop (other requests wait that long).

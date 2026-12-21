@@ -8,14 +8,15 @@ import httpx
 
 from app.core.config import Settings
 from app.database.session import Database
+from app.services.costs.repository import CostRepository
+from app.services.costs.service import CostService
 from app.services.health_records import make_health_recorder
 from app.services.ingestion.repository import IngestionRepository
 from app.services.ingestion.service import IngestionService, build_ingestion_service
 from app.services.markets import MarketService
-from app.services.opportunities.cost_profile import load_cost_profile
 from app.services.opportunities.repository import OpportunityRepository
 from app.services.opportunities.service import OpportunityService, build_opportunity_service
-from app.services.provider_registry import ProviderRegistry, build_registry, configured_pairs
+from app.services.provider_registry import ProviderRegistry, build_registry
 
 
 @dataclass(slots=True)
@@ -27,6 +28,7 @@ class AppContainer:
     repository: IngestionRepository | None
     ingestion: IngestionService
     opportunity_repository: OpportunityRepository | None
+    costs: CostService
     opportunities: OpportunityService
 
     async def start(self) -> None:
@@ -60,11 +62,11 @@ def build_container(
     markets = MarketService(registry, cache_seconds=settings.market_data_max_age_seconds)
     repository = IngestionRepository(db) if db is not None else None
     ingestion = build_ingestion_service(settings, registry, repository)
-    # Fail closed: a configured but unreadable or invalid cost profile stops start-up.
-    profile = (
-        load_cost_profile(settings.cost_profile_path, configured_pairs(settings)[0])
-        if settings.cost_profile_path
-        else None
+    # Costs come from the database only. Without one there are none, and no net figure.
+    costs = CostService(
+        CostRepository(db) if db is not None else None,
+        timezone=settings.app_timezone,
+        refresh_seconds=settings.ingestion_flush_interval_seconds,
     )
     opportunity_repository = OpportunityRepository(db) if db is not None else None
     return AppContainer(
@@ -75,7 +77,6 @@ def build_container(
         repository=repository,
         ingestion=ingestion,
         opportunity_repository=opportunity_repository,
-        opportunities=build_opportunity_service(
-            settings, ingestion, opportunity_repository, profile
-        ),
+        costs=costs,
+        opportunities=build_opportunity_service(settings, ingestion, opportunity_repository, costs),
     )

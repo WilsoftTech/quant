@@ -1,0 +1,108 @@
+# Airtel Money Uganda
+#
+# Evidence transcribed on 2026-12-21. Importing this file creates PENDING_VERIFICATION versions:
+# nothing here supports a net profit until a named reviewer verifies it (docs/decisions/0012).
+# A charge the sources do not state has no brackets. It is unknown, not zero.
+
+[[tariffs]]
+key = "airtel-ug-wallet-send"
+provider = "Airtel Uganda"
+service = "WALLET_SEND"
+payment_method_id = "airtelmoney"
+description = "Airtel Money: send to a wallet"
+amount_currency = "UGX"
+fee_currency = "UGX"
+open_questions = [
+  "The page gives headline figures only. No tariff bands were found on an official Airtel page.",
+  "The charge for sending to another network is not stated.",
+]
+[tariffs.source]
+url = "https://www.airtel.co.ug/ug/about/airtel_money_with_you_always"
+title = "Airtel Money With You Always"
+retrieved_at = 2026-12-21T06:16:46Z
+published_on = 2026-04-14
+sha256 = "9ddd54d0b330f05f57936a67ba3d075754d17b191ef852c0cedce270bde0e84e"
+excerpt = "Sending costs from Shs100, and at most Shs1,000 for up to Shs7 million to another Airtel Money user."
+
+[[tariffs]]
+key = "airtel-ug-wallet-receive"
+provider = "Airtel Uganda"
+service = "WALLET_RECEIVE"
+payment_method_id = "airtelmoney"
+description = "Airtel Money: receive money into the wallet"
+amount_currency = "UGX"
+fee_currency = "UGX"
+deduction = "DEDUCTED_FROM_AMOUNT"
+zero_evidence = "Airtel users receive Airtel money free of charge directly to their Airtel money accounts."
+open_questions = [
+  "The statement is about Airtel Money transfers. Confirm it for money sent from another network or a bank.",
+  "The upper bound of 7,000,000 is the largest amount the page mentions.",
+]
+brackets = [
+  { min_amount = "0", max_amount = "7000000" },
+]
+[tariffs.source]
+url = "https://www.airtel.co.ug/ug/about/airtel_money_with_you_always"
+title = "Airtel Money With You Always"
+retrieved_at = 2026-12-21T06:16:46Z
+published_on = 2026-04-14
+sha256 = "9ddd54d0b330f05f57936a67ba3d075754d17b191ef852c0cedce270bde0e84e"
+excerpt = "Airtel users receive Airtel money free of charge directly to their Airtel money accounts."
+
+[[tariffs]]
+key = "airtel-ug-wallet-to-bank"
+provider = "Airtel Uganda"
+service = "WALLET_TO_BANK"
+payment_method_id = "airtelmoney"
+description = "Airtel Money: send to a bank account"
+amount_currency = "UGX"
+fee_currency = "UGX"
+open_questions = [
+  "The page gives headline figures only. No tariff bands were found on an official Airtel page.",
+]
+[tariffs.source]
+url = "https://www.airtel.co.ug/ug/about/airtel_money_with_you_always"
+title = "Airtel Money With You Always"
+retrieved_at = 2026-12-21T06:16:46Z
+published_on = 2026-04-14
+sha256 = "9ddd54d0b330f05f57936a67ba3d075754d17b191ef852c0cedce270bde0e84e"
+excerpt = "The page does not mention a charge for sending to a bank."
+
+[[tariffs]]
+key = "airtel-ug-agent-withdrawal"
+provider = "Airtel Uganda"
+service = "AGENT_WITHDRAWAL"
+payment_method_id = "airtelmoney"
+description = "Airtel Money: withdraw cash at an agent"
+amount_currency = "UGX"
+fee_currency = "UGX"
+open_questions = [
+  "The page gives headline figures only. No tariff bands were found on an official Airtel page.",
+  "Whether the fee includes the withdrawal tax is not stated.",
+]
+[tariffs.source]
+url = "https://www.airtel.co.ug/ug/about/airtel_money_with_you_always"
+title = "Airtel Money With You Always"
+retrieved_at = 2026-12-21T06:16:46Z
+published_on = 2026-04-14
+sha256 = "9ddd54d0b330f05f57936a67ba3d075754d17b191ef852c0cedce270bde0e84e"
+excerpt = "The highest applicable withdraw fee is Shs12,500 for withdrawing as much as Shs7 million from an agent."
+
+[[tariffs]]
+key = "airtel-ug-withdrawal-tax"
+provider = "Uganda Revenue Authority (via Airtel)"
+service = "WITHDRAWAL_TAX"
+payment_method_id = "airtelmoney"
+description = "Withdrawal tax on Airtel Money cash withdrawals"
+amount_currency = "UGX"
+fee_currency = "UGX"
+open_questions = [
+  "The rate shown by MTN must not be assumed here. Confirm it for Airtel Money.",
+]
+[tariffs.source]
+url = "https://www.airtel.co.ug/ug/about/airtel_money_with_you_always"
+title = "Airtel Money With You Always"
+retrieved_at = 2026-12-21T06:16:46Z
+published_on = 2026-04-14
+sha256 = "9ddd54d0b330f05f57936a67ba3d075754d17b191ef852c0cedce270bde0e84e"
+excerpt = "The page does not mention the withdrawal tax."

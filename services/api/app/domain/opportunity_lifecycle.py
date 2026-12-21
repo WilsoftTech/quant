@@ -98,6 +98,8 @@ def material(evaluation: Evaluation) -> tuple[object, ...]:
         evaluation.total_costs,
         evaluation.net_profit,
         evaluation.profitability,
+        evaluation.gate.blockers,
+        evaluation.cost_profile_sha256,
         evaluation.size_bound_by,
     )
 

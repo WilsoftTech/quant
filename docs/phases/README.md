@@ -8,7 +8,8 @@ Wilsoft Quant is built in ten phases ([ROADMAP.md](../../ROADMAP.md)). Each phas
 |---|---|---|---|---|
 | 01 | Project foundation and Binance API feasibility testing | ROADMAP.md | [Report](PHASE_01_IMPLEMENTATION_REPORT.md) | Complete, with conditions |
 | 02 | Live P2P market-data collection | ROADMAP.md (*Phase 02 deliverables*) | [Report](PHASE_02_IMPLEMENTATION_REPORT.md) | Complete |
-| 03 | Arbitrage and profitability engine | [Plan](PHASE_03_PLAN.md) | [Report](PHASE_03_IMPLEMENTATION_REPORT.md) | Implemented, with conditions (no operator cost profile yet; limit unit unverified) |
+| 03 | Arbitrage and profitability engine | [Plan](PHASE_03_PLAN.md) | [Report](PHASE_03_IMPLEMENTATION_REPORT.md) | Implemented, with conditions (limit unit unverified) |
+| 03A | Verified cost profiles and profitability safety | Operator brief | [Report](PHASE_03A_IMPLEMENTATION_REPORT.md) | Implemented; net profit blocked until tariffs are verified |
 | 04 | Premium real-time trading dashboard | [Plan](PHASE_04_PLAN.md) | | Planned |
 | 05 | Telegram opportunity alerts | [Plan](PHASE_05_PLAN.md) | | Planned |
 | 06 | Paper trading and strategy backtesting | [Plan](PHASE_06_PLAN.md) | | Planned |
@@ -36,7 +37,7 @@ Wilsoft Quant is built in ten phases ([ROADMAP.md](../../ROADMAP.md)). Each phas
 |---|---|---|
 | Binance data-usage and redistribution terms reviewed | Extending retention (06), any third-party access, Phase 10 launch | Feasibility §8, ADR 0008 |
 | Limit unit of `minTransAmount` / `maxTransAmount` verified | Relying on limits as authoritative (Phase 03 sizes with them but flags `LIMIT_UNIT_UNVERIFIED`) | Feasibility §3, §14 |
-| Operator cost inputs (Binance fees, MoMo/Airtel/bank charges) with sources | Net profitability (without them the engine reports gross only) | ADR 0009 |
+| Every charge on a route verified, plus an approved settlement profile | Any net profit figure, including Phase 05 alerts and Phase 06 results | ADR 0012 |
 | Always-on private host (approved) + reachability check from it | Phase 05 alerts in practice | Phase 05 plan |
 | Read-only, IP-restricted Binance API key | Phase 07 | ROADMAP.md |
 | Superseding ADR, merchant account, MFA, legal review | Phase 09 | Phase 09 plan |

@@ -33,7 +33,7 @@ describe("Opportunities board", () => {
       "/opportunities?state=active": { body: opportunities() },
     });
     expect(await screen.findByText("No opportunity right now")).toBeInTheDocument();
-    expect(screen.getByText("Every cost for the polled rails is known.")).toBeInTheDocument();
+    expect(screen.getByText("Costs verified for 1 of 1 rail pairs")).toBeInTheDocument();
   });
 
   it("renders a net-profitable cycle and its exact cost breakdown", async () => {
@@ -42,7 +42,7 @@ describe("Opportunities board", () => {
       "/opportunities?state=active": { body: opportunities(opportunity()) },
     });
     const card = await screen.findByRole("article", { name: CARD });
-    expect(within(card).getByText("Net profitable")).toBeInTheDocument();
+    expect(within(card).getByText("Projected net profit")).toBeInTheDocument();
     expect(within(card).getByText("Live data")).toBeInTheDocument();
     expect(within(card).getByText("432,800.00")).toBeInTheDocument();
     expect(within(card).getByText("2,900.00")).toBeInTheDocument();
@@ -58,34 +58,52 @@ describe("Opportunities board", () => {
     expect(within(table).getByText("431,300.00")).toBeInTheDocument();
     expect(within(table).getByText("434,200.00")).toBeInTheDocument();
     expect(within(table).getByText("− 1,500.00")).toBeInTheDocument();
-    expect(within(table).getByText("− 500.00")).toBeInTheDocument();
+    expect(within(table).getByText("0.1 USDT")).toBeInTheDocument(); // charged in the asset
+    expect(within(table).getByText("Safety buffer: Fixed allowance per cycle")).toBeInTheDocument();
+    expect(within(card).getByText(/not a\s+realized gain/)).toBeInTheDocument();
   });
 
-  it("never claims a net profit when a cost is unknown", async () => {
-    const grossOnly = opportunity({
-      profitability: "GROSS_ONLY",
-      costs: [
-        { code: "RAIL_SEND_FEE", description: "Send fee on MTNMobileMoney", rail: "MTNMobileMoney", amount: null },
-      ],
-      total_costs: null,
-      net_profit: null,
-      net_return_ratio: null,
-      unknown_costs: ["rails.MTNMobileMoney.send_fee"],
-      cost_profile_version: null,
-    });
+  const blocked = {
+    status: "BLOCKED" as const,
+    checked_on: "2026-12-20",
+    blockers: [
+      { code: "TARIFF_UNVERIFIED", subject: "mtn-send", message: "Tariff mtn-send is waiting for verification." },
+    ],
+    tariffs: [],
+  };
+
+  it("withholds the net figure and says why when the gate is blocked", async () => {
     renderBoard({
-      "/opportunities/engine": { body: opportunityEngine({ cost_profile: null }) },
-      "/opportunities?state=active": { body: opportunities(grossOnly) },
+      "/opportunities/engine": {
+        body: opportunityEngine({
+          costs: { ready_rail_pairs: 0, total_rail_pairs: 9, settlement_profile_version: null },
+        }),
+      },
+      "/opportunities?state=active": {
+        body: opportunities(opportunity({ profitability: "GROSS_ONLY", gate: blocked, projection: null })),
+      },
     });
     const card = await screen.findByRole("article", { name: CARD });
     expect(within(card).getByText("Gross only")).toBeInTheDocument();
-    expect(within(card).getByText("unknown")).toBeInTheDocument();
-    expect(within(card).getByText("1 costs unknown")).toBeInTheDocument();
-    expect(screen.getByText("No cost profile configured")).toBeInTheDocument();
+    expect(within(card).getByText("withheld")).toBeInTheDocument();
+    expect(screen.getByText("No rail pair has complete, verified costs")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Review cost profiles" })).toHaveAttribute(
+      "href",
+      "/settings/cost-profiles",
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Show why net is withheld" }));
+    expect(within(card).getByText("Tariff mtn-send is waiting for verification.")).toBeInTheDocument();
+  });
 
-    fireEvent.click(within(card).getByRole("button", { name: "Show cost breakdown" }));
-    expect(within(card).getByText("UNKNOWN")).toBeInTheDocument();
-    expect(within(card).getByText("not computed: costs unknown")).toBeInTheDocument();
+  it("trusts the gate over a projection that should not be there", async () => {
+    renderBoard({
+      "/opportunities/engine": { body: opportunityEngine() },
+      "/opportunities?state=active": { body: opportunities(opportunity({ gate: blocked })) },
+    });
+    const card = await screen.findByRole("article", { name: CARD });
+    fireEvent.click(within(card).getByRole("button", { name: "Show why net is withheld" }));
+    expect(within(card).queryByText("900.00")).not.toBeInTheDocument();
+    expect(within(card).getAllByText("withheld")).toHaveLength(2);
   });
 
   it("labels simulation data", async () => {

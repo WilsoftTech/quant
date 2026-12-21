@@ -36,7 +36,7 @@ Trustworthy books for the operator's real P2P activity: every UGX and USDT movem
   * updates the safety tests precisely (signing allowed only in that module, only for GET).
 * **Personal financial data** arrives in this phase: column-level encryption for sensitive fields (counterparty names, phone numbers, statement references), stricter retention, and an updated threat model (THREAT_MODEL row 9).
 * **Imports** are parsed with strict schemas, stored with a hash of the source file, idempotent (re-importing the same file creates nothing new).
-* **Migration `0006`:** `accounts`, `journal_entries`, `postings`, `trade_cycles`, `statement_imports`, `reconciliation_items`.
+* **Migration `0007`:** `accounts`, `journal_entries`, `postings`, `trade_cycles`, `statement_imports`, `reconciliation_items`.
 
 ## 4. Deliverables
 

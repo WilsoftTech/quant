@@ -10,8 +10,9 @@
 | [0006](0006-authentication-deferred-private-deployment.md) | Authentication deferred; private deployment only | Accepted |
 | [0007](0007-in-process-ingestion-scheduler.md) | In-process ingestion scheduler with a conservative polling budget | Accepted |
 | [0008](0008-snapshot-storage-minimization-retention.md) | Snapshot storage with data minimization and retention | Accepted (terms review outstanding) |
-| [0009](0009-operator-cost-profiles.md) | Operator cost profiles as a reviewed TOML file | Accepted |
+| [0009](0009-operator-cost-profiles.md) | Operator cost profiles as a reviewed TOML file | Superseded by 0012 |
 | [0010](0010-opportunity-definition-lifecycle.md) | Opportunity definition, lifecycle and retention | Accepted |
 | [0011](0011-merchant-reliability-score.md) | Merchant reliability score from Binance's 30-day statistics | Accepted |
+| [0012](0012-verified-tariffs-and-profitability-gate.md) | Verified, versioned tariffs and a single profitability gate | Accepted |
 
 New ADRs follow the same structure: Context → Decision → Consequences → Revisit when. Number them sequentially and never rewrite an accepted ADR; supersede it with a new one.

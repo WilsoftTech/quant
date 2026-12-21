@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 from fastapi.testclient import TestClient
 
-from app.services.opportunities.cost_profile import CostProfileError
-from tests.conftest import client_for, make_settings
+from tests.conftest import make_settings
 from tests.test_api import assert_error_contract
 
-EXAMPLE_PROFILE = Path(__file__).resolve().parents[1] / "cost_profiles" / "example.toml"
 UNKNOWN_ID = "00000000-0000-4000-8000-000000000000"
 
 
@@ -44,10 +40,11 @@ def test_unknown_opportunity_is_404(client: TestClient) -> None:
     assert_error_contract(response.json(), "NOT_FOUND")
 
 
-def test_engine_status_without_cost_profile(client: TestClient) -> None:
+def test_engine_status_without_verified_costs(client: TestClient) -> None:
     data = client.get("/api/v1/opportunities/engine").json()["data"]
     assert data["enabled"] is False
-    assert data["cost_profile"] is None
+    assert data["costs"]["ready_rail_pairs"] == 0
+    assert data["costs"]["settlement_profile_version"] is None
     assert data["thresholds"] == {
         "min_net_profit": "0",
         "min_net_return_ratio": "0",
@@ -56,34 +53,44 @@ def test_engine_status_without_cost_profile(client: TestClient) -> None:
     assert data["max_per_rail_pair"] == 5
     assert data["retention_days"] == 90
     assert "not financial advice" in data["disclaimer"]
-    profile = client.get("/api/v1/cost-profile").json()["data"]
-    assert profile == {"configured": False, "profile": None, "unknown_items": []}
     assert client.get("/api/v1/merchants").json()["data"] == []
 
 
-def test_configured_cost_profile_is_reported_exactly() -> None:
-    settings = make_settings(cost_profile_path=str(EXAMPLE_PROFILE))
-    with client_for(settings) as client:
-        data = client.get("/api/v1/cost-profile").json()["data"]
-        assert data["configured"] is True
-        profile = data["profile"]
-        assert profile["version"] == "example-0"
-        assert profile["capital_ceiling"] == "1000000"
-        assert profile["rails"]["airtelmoney"]["send_fee"]["ratio"] == "0.005"
-        assert profile["p2p_fees"]["buy_taker_fee_ratio"] is None
-        assert "p2p_fees.buy_taker_fee_ratio" in data["unknown_items"]
-        assert "rails.BANK.send_fee" in data["unknown_items"]
-        engine = client.get("/api/v1/opportunities/engine").json()["data"]
-        assert engine["cost_profile"]["version"] == "example-0"
-        assert len(engine["cost_profile"]["content_sha256"]) == 64
+def test_cost_profiles_without_a_database_block_everything(client: TestClient) -> None:
+    data = client.get("/api/v1/cost-profiles").json()["data"]
+    assert data["storage_configured"] is False
+    assert data["tariffs"] == []
+    assert data["settlement_profile"] is None
+    assert data["profile_problem"]["code"] == "COST_DATA_UNAVAILABLE"
+    assert data["readiness"]
+    assert not any(pair["ready"] for pair in data["readiness"])
+    missing = client.get("/api/v1/cost-profiles/tariffs/mtn-ug-wallet-send")
+    assert missing.status_code == 404
+    assert client.get("/api/v1/cost-profiles/tariffs/NOT%20A%20KEY").status_code == 422
+    assert client.get("/api/v1/cost-profile").status_code == 404  # replaced
 
 
-def test_invalid_cost_profile_stops_start_up(tmp_path: Path) -> None:
-    broken = tmp_path / "broken.local.toml"
-    broken.write_text('version = "x"\n', encoding="utf-8")
-    settings = make_settings(cost_profile_path=str(broken))
-    with pytest.raises(CostProfileError), client_for(settings):
-        pass
+SIMULATION = {
+    "buy_rail": "MTNMobileMoney",
+    "sell_rail": "MTNMobileMoney",
+    "quantity": "200",
+    "buy_price": "3700",
+    "sell_price": "3760",
+}
+
+
+def test_simulation_reports_blockers_and_never_a_profit(client: TestClient) -> None:
+    response = client.get("/api/v1/cost-profiles/simulation", params=SIMULATION)
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["fiat_paid"] == "740000"
+    assert data["route"]["total_costs"] is None
+    assert data["route"]["blockers"][0]["code"] == "COST_DATA_UNAVAILABLE"
+    names = {*data, *data["route"]}
+    assert not {name for name in names if "net" in name or "profit" in name}
+    for bad in ({"quantity": "0"}, {"quantity": "-1"}, {"buy_price": "NaN"}, {"buy_role": "X"}):
+        broken = client.get("/api/v1/cost-profiles/simulation", params={**SIMULATION, **bad})
+        assert broken.status_code == 422, bad
 
 
 def test_thresholds_are_exact_decimals_from_the_environment(

@@ -1,10 +1,10 @@
-# Threat Model (Phase 03: arbitrage and profitability engine)
+# Threat Model (Phase 03A: verified cost profiles)
 
-**Assets:** future exchange API credentials, the pseudonym key, the operator's cost profile, database contents (provider health, market snapshots, alerts and opportunities now; ledgers and balances later), the integrity of market data and financial calculations, and the user's capital (indirectly, through decisions made on this data).
+**Assets:** future exchange API credentials, the pseudonym key, the verified tariffs, reviews and settlement profile, database contents (provider health, market snapshots, alerts and opportunities now; ledgers and balances later), the integrity of market data and financial calculations, and the user's capital (indirectly, through decisions made on this data).
 
-**Trust boundaries:** browser ↔ web app, web app ↔ API, API ↔ Binance, API ↔ PostgreSQL, operator ↔ environment configuration and cost-profile file.
+**Trust boundaries:** browser ↔ web app, web app ↔ API, API ↔ Binance, API ↔ PostgreSQL, operator ↔ environment configuration and the cost-review command.
 
-**Current posture:** read-only. Phase 02 adds a background poller that reads public Binance data and writes snapshots to PostgreSQL; it has no write path to any provider. Phase 03 adds an analysis engine that reads only those in-memory snapshots and writes opportunities to PostgreSQL; it holds no provider reference at all. No endpoint or provider method can place orders, move funds, release escrow or change advertisements. No authentication exists, so deployment is restricted to local or protected private networks.
+**Current posture:** read-only. Phase 02 adds a background poller that reads public Binance data and writes snapshots to PostgreSQL; it has no write path to any provider. Phase 03 adds an analysis engine that reads only those in-memory snapshots and writes opportunities to PostgreSQL; it holds no provider reference at all. Phase 03A adds an operator command that writes tariffs and reviews to PostgreSQL; the API cannot. No endpoint or provider method can place orders, move funds, release escrow or change advertisements. No authentication exists, so deployment is restricted to local or protected private networks.
 
 | # | Threat | Likelihood / impact now | Controls in place (Phase 01–02) | Planned controls |
 |---|---|---|---|---|
@@ -18,7 +18,9 @@
 | 8 | **Provider outages / blocking / rate limiting** | Medium / Medium | Timeouts on every request. Structured errors (`PROVIDER_TIMEOUT`, `PROVIDER_RATE_LIMITED`, `PROVIDER_UNAVAILABLE`, `PROVIDER_INVALID_RESPONSE`). **No silent fallback to mock.** Health caching protects provider limits. Readiness is not blocked by optional providers. Ingestion: ≥ 30 s per query, spaced requests (≈ 4.6 req/min measured), a cycle aborts at the first retryable error, jittered exponential backoff up to 900 s, `PROVIDER_RATE_LIMITED` and CRITICAL `PROVIDER_UNAVAILABLE` alerts persisted on transitions. | Notification delivery of alerts (Phase 05); multi-host scheduling if ever needed. |
 | 9 | **Database compromise** | Low / Medium now, High later | No secrets stored. Advertiser nicknames replaced by a keyed pseudonym before storage; 7/90-day retention limits exposure (ADR 0008). DB URL redacted in logs. TLS via Neon `sslmode=require`. Least-privilege intent documented. The test suite refuses non-`_test` databases. | Separate migration and app roles; Neon IP allow-list; backups / point-in-time restore; encryption of sensitive columns before any personal financial data is stored. |
 | 10 | **Accidental trade execution** | Very low / Critical | No trading code exists. `LIVE_TRADING_ENABLED`, `WITHDRAWALS_ENABLED` and `PAYMENT_AUTOMATION_ENABLED` set to true **abort startup**. Tests assert only GET routes exist, no route names suggest mutation, the provider contract has no mutation methods, provider code contains no POST/PUT/DELETE, HMAC signing or API-key headers, and the opportunity engine has no reference to any provider. Every opportunity carries a "not financial advice, verify on Binance" disclaimer. | Any future mutation capability requires a new ADR, a separate interface, explicit per-action human confirmation, and review. |
-| 11 | **Misleading opportunities** (wrong or outdated tariffs, misread limits, a vanished ad) leading the operator to a losing trade | Medium / High | Costs come only from the operator's cost profile, with source and as-of date shown; unknown costs are listed and force *gross only*; a configured but invalid profile stops start-up; the profile hash is stored on each opportunity. Limits stay `limits_verified=false` with a visible warning (feasibility report §14). Size is bounded by available quantity, rail limits and the capital ceiling. The UI shows the full cost breakdown, worst-case time and the disclaimer. | Reference-price outlier checks (Phase 04); paper trading against recorded data (Phase 06). |
+| 11 | **Misleading opportunities** (wrong or outdated tariffs, misread limits, a vanished ad) leading the operator to a losing trade | Medium / High | Phase 03A (ADR 0012): one gate computes net figures and withholds them unless every charge is verified, in force and applicable; it is applied again at every read; a database constraint backs it; the exact tariff versions are recorded. Limits stay `limits_verified=false` with a visible warning (feasibility report §14). Size is bounded by available quantity, rail limits and the capital ceiling. The UI shows the full cost breakdown, worst-case time and the disclaimer. | Reference-price outlier checks (Phase 04); paper trading against recorded data (Phase 06). |
+
+| 12 | **Tampered, outdated or carelessly approved tariffs** producing a false profit | Medium / High | Immutable versions with a content hash; append-only reviews bound to that hash; triggers reject `UPDATE`/`DELETE`; a changed tariff blocks until reviewed; a verification lapses after at most 180 days; reviews cannot be recorded over HTTP (tested); evidence links and hashes are shown in the UI. | Authenticated reviewers and possibly four-eyes approval (Phase 10); comparison with realized costs (Phase 07). |
 
 ## Residual risks accepted for Phase 02
 
@@ -30,7 +32,13 @@
 
 ## Residual risks accepted for Phase 03
 
-* Net profitability is only as accurate as the operator's cost profile; the system cannot verify tariffs.
 * The Binance limit unit is still undocumented (asset units observed). Sizes rely on that observation.
 * Snapshots are ≈ 78 s apart and cover the top 20 ads: an opportunity can vanish before the operator acts. All opportunities are indicative.
 * The merchant score trusts Binance's own statistics and does not detect payment fraud.
+
+## Residual risks accepted for Phase 03A
+
+* The system proves *which* content was reviewed, by whom (as stated) and when. It cannot prove that the reviewer judged it correctly, and the reviewer name is not authenticated.
+* Anyone with write access to the database can record a review, and a database owner can drop the triggers. Protect `DATABASE_URL` accordingly.
+* A provider can change a tariff without notice. Nothing polls the source pages: a change is noticed when somebody imports it or the verification lapses.
+* A revocation reaches the running engine at the next reload, on the ingestion flush schedule (at least 60 s; 15 minutes with `INGESTION_FLUSH_INTERVAL_SECONDS=900`). Restart the API to apply it at once.

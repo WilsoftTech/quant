@@ -1,4 +1,4 @@
-"""Guards that the platform has no financial mutation capability (Phases 01-03)."""
+"""Guards that the platform has no financial mutation capability (Phases 01-03A)."""
 
 from __future__ import annotations
 
@@ -59,8 +59,16 @@ def test_opportunity_engine_cannot_reach_any_provider() -> None:
 
     files = [
         APP_DIR / "domain" / name
-        for name in ("costs.py", "merchant.py", "opportunity.py", "opportunity_lifecycle.py")
-    ] + list((APP_DIR / "services" / "opportunities").rglob("*.py"))
+        for name in (
+            "costs.py",
+            "merchant.py",
+            "opportunity.py",
+            "opportunity_lifecycle.py",
+            "profitability.py",
+        )
+    ]
+    for folder in ("opportunities", "costs"):
+        files += (APP_DIR / "services" / folder).rglob("*.py")
     source = "\n".join(p.read_text(encoding="utf-8") for p in files)
     for forbidden in (
         "import httpx",
@@ -74,3 +82,49 @@ def test_opportunity_engine_cannot_reach_any_provider() -> None:
         "api_key",
     ):
         assert forbidden not in source, forbidden
+
+
+def test_only_the_gate_module_computes_net_figures() -> None:
+    """Phase 03A: one module turns costs into a net result. Everything else reads its output."""
+
+    gate = APP_DIR / "domain" / "profitability.py"
+    creates = re.compile(
+        r"\b(NetProjection|ProfitGate)\(|NetProjection\.model_(validate|construct)"
+    )
+    subtracts = re.compile(r"\bnet\w*\s*=[^=].*\s-\s")
+    offenders = [
+        f"{path.name}: {line.strip()}"
+        for path in APP_DIR.rglob("*.py")
+        if path != gate
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if creates.search(line) or subtracts.search(line)
+    ]
+    assert offenders == []
+    assert creates.search(gate.read_text(encoding="utf-8"))
+
+
+def test_every_opportunity_a_route_returns_passes_the_gate_again() -> None:
+    """Stored rows must go through ``present``; ``active`` and ``find`` already do."""
+
+    source = (APP_DIR / "api" / "v1" / "routes.py").read_text(encoding="utf-8")
+    assert source.count("repository.list_recent(") == source.count("engine.present(item)") == 1
+    assert source.count("opportunities.present(stored)") == 1
+
+
+def test_nothing_is_ever_labelled_realized() -> None:
+    uses = [
+        path.name
+        for path in APP_DIR.rglob("*.py")
+        if "PnlBasis.REALIZED" in path.read_text(encoding="utf-8")
+    ]
+    assert uses == []
+
+
+def test_reviews_cannot_be_recorded_over_http() -> None:
+    source = "\n".join(
+        p.read_text(encoding="utf-8")
+        for folder in ("api", "services/opportunities", "services/ingestion")
+        for p in (APP_DIR / folder).rglob("*.py")
+    )
+    for writer in ("add_review", "add_tariff", "add_profile"):
+        assert writer not in source, writer

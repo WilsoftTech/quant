@@ -18,9 +18,9 @@ from app.database.models import (
     OpportunityRecord,
 )
 from app.database.session import Database
-from app.domain.costs import CostProfile
-from app.domain.opportunity import Evaluation
+from app.domain.opportunity import Evaluation, Profitability
 from app.domain.opportunity_lifecycle import EndReason, OpportunityState, TrackedOpportunity
+from app.domain.profitability import LEGACY_GATE, ResolvedCosts
 
 #: Rows deleted per retention statement.
 RETENTION_BATCH_SIZE: Final = 5000
@@ -73,6 +73,7 @@ def _row_values(item: TrackedOpportunity) -> dict[str, object]:
         "net_return_ratio": e.net_return_ratio,
         "capital_required": e.capital_required,
         "limits_verified": e.limits_verified,
+        "gate_status": e.gate.status.value,
         "cost_profile_version": e.cost_profile_version,
         "cost_profile_sha256": e.cost_profile_sha256,
         "detected_at": item.detected_at,
@@ -84,12 +85,38 @@ def _row_values(item: TrackedOpportunity) -> dict[str, object]:
     }
 
 
+#: Fields of Phase 03 evaluations that predate the profitability gate.
+_LEGACY_FIELDS: Final = (
+    "costs",
+    "total_costs",
+    "net_profit",
+    "net_return_ratio",
+    "unknown_costs",
+)
+
+
+def _evaluation(stored: object) -> Evaluation:
+    """Read a stored evaluation. One without a gate loses any net figure it claimed."""
+
+    data = dict(stored) if isinstance(stored, dict) else {}
+    if "gate" not in data:
+        for name in _LEGACY_FIELDS:
+            data.pop(name, None)
+        data |= {
+            "gate": LEGACY_GATE,
+            "projection": None,
+            "profitability": Profitability.GROSS_ONLY,
+            "capital_required": data.get("fiat_paid"),
+        }
+    return Evaluation.model_validate(data)
+
+
 def _tracked(row: OpportunityRecord) -> TrackedOpportunity:
     details = row.details
     return TrackedOpportunity(
         id=str(row.public_id),
         state=OpportunityState(row.state),
-        evaluation=Evaluation.model_validate(details["evaluation"]),
+        evaluation=_evaluation(details["evaluation"]),
         detected_at=row.detected_at,
         activated_at=row.activated_at,
         last_evaluated_at=row.last_evaluated_at,
@@ -103,19 +130,28 @@ class OpportunityRepository:
     def __init__(self, db: Database) -> None:
         self._db = db
 
-    def record_cost_profile(self, profile: CostProfile, loaded_at: datetime) -> bool:
-        """Remember a profile version (once per distinct file). Returns True when new."""
+    def record_cost_profile(self, costs: ResolvedCosts, loaded_at: datetime) -> bool:
+        """Remember the set of verified costs in use, once per fingerprint. True when new."""
 
-        if profile.content_sha256 is None:
-            raise ValueError("a stored cost profile needs its content hash")
+        profile, fingerprint = costs.profile_version, costs.fingerprint
+        if profile is None or fingerprint is None:
+            raise ValueError("only an approved settlement profile can be recorded")
         statement = (
             pg_insert(CostProfileRecord)
             .values(
-                version=profile.version,
-                content_sha256=profile.content_sha256,
-                source=profile.source,
-                as_of=profile.as_of,
+                version=f"{profile.content.key} v{profile.version}"[:64],
+                content_sha256=fingerprint,
+                source=profile.content.description,
+                as_of=costs.today,
                 first_loaded_at=loaded_at,
+                composition={
+                    "settlement_profile": {
+                        "key": profile.content.key,
+                        "version": profile.version,
+                        "content_sha256": profile.content_sha256,
+                    },
+                    "tariffs": [r.model_dump(mode="json") for r in costs.composition()],
+                },
             )
             .on_conflict_do_nothing(index_elements=["content_sha256"])
             .returning(CostProfileRecord.id)

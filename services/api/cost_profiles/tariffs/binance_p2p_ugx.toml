@@ -1,0 +1,89 @@
+# Binance P2P, USDT/UGX
+#
+# Evidence transcribed on 2026-12-21. Importing this file creates PENDING_VERIFICATION versions:
+# nothing here supports a net profit until a named reviewer verifies it (docs/decisions/0012).
+# A charge the sources do not state has no brackets. It is unknown, not zero.
+
+[[tariffs]]
+key = "binance-p2p-buy-taker"
+provider = "Binance P2P"
+service = "P2P_TAKER"
+description = "Binance P2P taker fee, buy order"
+amount_currency = "USDT"
+fee_currency = "USDT"
+open_questions = [
+  "The announcement gives a range, not the amount charged to this account. https://www.binance.com/en/fee/p2pFeeRate shows rates per account tier only after login. Read your own rate there and attach a screenshot.",
+  "State whether the fee is taken from the USDT bought or charged on top of the USDT sold.",
+  "The page text was read through a text extractor, so no hash of the page is recorded.",
+]
+[tariffs.source]
+url = "https://www.binance.com/en/support/announcement/detail/70c92ace9acb45529cd4541195248c91"
+title = "Adjustment to Flat Taker Fee for USDT Trading Pairs in Selected Fiat Markets on Binance P2P"
+retrieved_at = 2026-12-21T06:17:00Z
+published_on = 2025-09-22
+excerpt = "A fee of 0.06 to 0.08 USDT will be applied per trade order on USDT trading pairs in selected fiat markets. UGX is listed. Rolled out gradually until the end of December 2025."
+
+[[tariffs]]
+key = "binance-p2p-sell-taker"
+provider = "Binance P2P"
+service = "P2P_TAKER"
+description = "Binance P2P taker fee, sell order"
+amount_currency = "USDT"
+fee_currency = "USDT"
+open_questions = [
+  "The announcement gives a range, not the amount charged to this account. https://www.binance.com/en/fee/p2pFeeRate shows rates per account tier only after login. Read your own rate there and attach a screenshot.",
+  "State whether the fee is taken from the USDT bought or charged on top of the USDT sold.",
+  "The page text was read through a text extractor, so no hash of the page is recorded.",
+]
+[tariffs.source]
+url = "https://www.binance.com/en/support/announcement/detail/70c92ace9acb45529cd4541195248c91"
+title = "Adjustment to Flat Taker Fee for USDT Trading Pairs in Selected Fiat Markets on Binance P2P"
+retrieved_at = 2026-12-21T06:17:00Z
+published_on = 2025-09-22
+excerpt = "A fee of 0.06 to 0.08 USDT will be applied per trade order on USDT trading pairs in selected fiat markets. UGX is listed. Rolled out gradually until the end of December 2025."
+
+[[tariffs]]
+key = "binance-p2p-buy-maker"
+provider = "Binance P2P"
+service = "P2P_MAKER"
+description = "Binance P2P maker fee, buy advertisement"
+amount_currency = "USDT"
+fee_currency = "USDT"
+effective_from = 2023-03-13
+open_questions = [
+  "This is a 2023 announcement. It does not establish the current rate of this account. https://www.binance.com/en/fee/p2pFeeRate shows rates per account tier only after login. Read your own rate there and attach a screenshot.",
+  "How the fee is deducted is not stated.",
+  "The page text was read through a text extractor, so no hash of the page is recorded.",
+]
+brackets = [
+  { min_amount = "0", ratio = "0.001" },
+]
+[tariffs.source]
+url = "https://www.binance.com/en/support/announcement/detail/6396a8d228c34c6b9c47a3f216716952"
+title = "Binance P2P Reduces Maker Fees in UGX & ZAR Markets and Introduces Maker Fees to GHS, XOF & XAF Markets"
+retrieved_at = 2026-12-21T06:17:00Z
+published_on = 2023-03-09
+excerpt = "Transaction fees reduced to 0.10% for makers who post trade advertisements with UGX and ZAR, effective from 2023-03-13 12:00 (UTC)."
+
+[[tariffs]]
+key = "binance-p2p-sell-maker"
+provider = "Binance P2P"
+service = "P2P_MAKER"
+description = "Binance P2P maker fee, sell advertisement"
+amount_currency = "USDT"
+fee_currency = "USDT"
+effective_from = 2023-03-13
+open_questions = [
+  "This is a 2023 announcement. It does not establish the current rate of this account. https://www.binance.com/en/fee/p2pFeeRate shows rates per account tier only after login. Read your own rate there and attach a screenshot.",
+  "How the fee is deducted is not stated.",
+  "The page text was read through a text extractor, so no hash of the page is recorded.",
+]
+brackets = [
+  { min_amount = "0", ratio = "0.001" },
+]
+[tariffs.source]
+url = "https://www.binance.com/en/support/announcement/detail/6396a8d228c34c6b9c47a3f216716952"
+title = "Binance P2P Reduces Maker Fees in UGX & ZAR Markets and Introduces Maker Fees to GHS, XOF & XAF Markets"
+retrieved_at = 2026-12-21T06:17:00Z
+published_on = 2023-03-09
+excerpt = "Transaction fees reduced to 0.10% for makers who post trade advertisements with UGX and ZAR, effective from 2023-03-13 12:00 (UTC)."

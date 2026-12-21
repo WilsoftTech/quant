@@ -11,11 +11,9 @@ from typing import Final, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from app.domain.costs import CostProfile
 from app.domain.market import TradeDirection, TradingPair
 from app.domain.merchant import MerchantScore
 from app.domain.opportunity import (
-    CostLine,
     EvaluationWarning,
     OpportunityKind,
     Profitability,
@@ -23,6 +21,7 @@ from app.domain.opportunity import (
     Thresholds,
 )
 from app.domain.opportunity_lifecycle import EndReason, OpportunityState
+from app.domain.profitability import NetProjection, PnlBasis, ProfitGate
 from app.domain.provider import DataFreshness, DataMode
 from app.schemas.ingestion import AdvertisementView
 
@@ -67,12 +66,12 @@ class OpportunityView(_Schema):
     fiat_received: Decimal
     gross_profit: Decimal
     gross_spread_ratio: Decimal = Field(description="Fraction: 0.0125 = 1.25 %.")
-    costs: list[CostLine]
-    total_costs: Decimal | None = Field(description="Null when any cost is unknown.")
-    net_profit: Decimal | None = Field(description="Null when any cost is unknown.")
-    net_return_ratio: Decimal | None = Field(description="Net profit / capital required.")
+    pnl_basis: PnlBasis = Field(description="Always PROJECTED: no completed trade is observed.")
+    gate: ProfitGate = Field(description="Whether a net figure may exist now, and if not, why.")
+    projection: NetProjection | None = Field(
+        description="Costs, buffers and projected net result. Null whenever the gate is BLOCKED."
+    )
     capital_required: Decimal
-    unknown_costs: list[str]
     limits_verified: bool
     size_bound_by: list[SizeBound]
     worst_case_minutes: int | None
@@ -81,22 +80,19 @@ class OpportunityView(_Schema):
     disclaimer: str = DISCLAIMER
 
 
-class CostProfileSummary(_Schema):
-    version: str
-    source: str
-    as_of: str
-    content_sha256: str | None
-    capital_ceiling: Decimal | None
-    unknown_items: list[str]
+class CostReadiness(_Schema):
+    """Whether verified costs exist, per polled rail pair. Details: ``/cost-profiles``."""
+
+    ready_rail_pairs: int
+    total_rail_pairs: int
+    settlement_profile_version: int | None = Field(description="Null: none is approved.")
 
 
 class OpportunityEngineStatus(_Schema):
     enabled: bool
     provider_id: str
     data_mode: DataMode
-    cost_profile: CostProfileSummary | None = Field(
-        description="Null when no cost profile is configured: every opportunity is GROSS_ONLY."
-    )
+    costs: CostReadiness
     thresholds: Thresholds
     max_per_rail_pair: int
     retention_days: int
@@ -112,12 +108,6 @@ class OpportunityEngineStatus(_Schema):
     last_flush_at: AwareDatetime | None
     last_flush_failed: bool
     disclaimer: str = DISCLAIMER
-
-
-class CostProfileStatus(_Schema):
-    configured: bool
-    profile: CostProfile | None
-    unknown_items: list[str]
 
 
 class MerchantSummaryView(_Schema):

@@ -5,16 +5,15 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime
 
-from app.domain.costs import CostProfile
 from app.domain.ingestion import AdvertisementRecord, SnapshotStatus
 from app.domain.market import TradeDirection
 from app.domain.merchant import score_merchant
 from app.domain.opportunity import Leg
 from app.domain.opportunity_lifecycle import TrackedOpportunity
+from app.domain.profitability import PnlBasis, cost_blockers
 from app.domain.provider import DataFreshness, DataMode
 from app.schemas.opportunities import (
-    CostProfileStatus,
-    CostProfileSummary,
+    CostReadiness,
     LegView,
     MerchantDetailView,
     MerchantSummaryView,
@@ -51,6 +50,8 @@ def opportunity_freshness(
 def opportunity_view(
     item: TrackedOpportunity, *, now: datetime, stale_after_seconds: int
 ) -> OpportunityView:
+    """Render an item that ``OpportunityService.present`` has passed through the gate."""
+
     e = item.evaluation
     return OpportunityView(
         id=item.id,
@@ -74,12 +75,10 @@ def opportunity_view(
         fiat_received=e.fiat_received,
         gross_profit=e.gross_profit,
         gross_spread_ratio=e.gross_spread_ratio,
-        costs=list(e.costs),
-        total_costs=e.total_costs,
-        net_profit=e.net_profit,
-        net_return_ratio=e.net_return_ratio,
+        pnl_basis=PnlBasis.PROJECTED,
+        gate=e.gate,
+        projection=e.projection,
         capital_required=e.capital_required,
-        unknown_costs=list(e.unknown_costs),
         limits_verified=e.limits_verified,
         size_bound_by=list(e.size_bound_by),
         worst_case_minutes=e.worst_case_minutes,
@@ -88,29 +87,36 @@ def opportunity_view(
     )
 
 
-def _rails(service: OpportunityService) -> tuple[str, ...]:
+def polled_rails(service: OpportunityService) -> tuple[str, ...]:
     return tuple(dict.fromkeys(q.payment_method_id for q in service.ingestion.queries))
 
 
-def cost_profile_summary(profile: CostProfile, rails: tuple[str, ...]) -> CostProfileSummary:
-    return CostProfileSummary(
-        version=profile.version,
-        source=profile.source,
-        as_of=profile.as_of.isoformat(),
-        content_sha256=profile.content_sha256,
-        capital_ceiling=profile.capital_ceiling,
-        unknown_items=profile.unknown_items(rails),
+def cost_readiness(service: OpportunityService) -> CostReadiness:
+    costs, rails = service.costs.current(), polled_rails(service)
+    pair = service.ingestion.queries[0].pair if service.ingestion.queries else None
+    ready = sum(
+        1
+        for buy in rails
+        for sell in rails
+        if pair is not None
+        and not cost_blockers(costs, buy, sell, asset=pair.asset, fiat=pair.fiat)
+    )
+    profile = costs.profile_version
+    return CostReadiness(
+        ready_rail_pairs=ready,
+        total_rail_pairs=len(rails) ** 2,
+        settlement_profile_version=profile.version if profile else None,
     )
 
 
 def engine_status(service: OpportunityService) -> OpportunityEngineStatus:
-    state, config, profile = service.state, service.config, service.profile
+    state, config = service.state, service.config
     ingestion = service.ingestion
     return OpportunityEngineStatus(
         enabled=config.enabled,
         provider_id=ingestion.provider_id,
         data_mode=ingestion.data_mode,
-        cost_profile=cost_profile_summary(profile, _rails(service)) if profile else None,
+        costs=cost_readiness(service),
         thresholds=config.thresholds,
         max_per_rail_pair=config.max_per_rail_pair,
         retention_days=config.retention_days,
@@ -125,15 +131,6 @@ def engine_status(service: OpportunityService) -> OpportunityEngineStatus:
         pending_writes=service.pending_writes,
         last_flush_at=state.last_flush_at,
         last_flush_failed=state.last_flush_failed,
-    )
-
-
-def cost_profile_status(service: OpportunityService) -> CostProfileStatus:
-    profile = service.profile
-    return CostProfileStatus(
-        configured=profile is not None,
-        profile=profile,
-        unknown_items=profile.unknown_items(_rails(service)) if profile else [],
     )
 
 

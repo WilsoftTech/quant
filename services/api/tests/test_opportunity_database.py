@@ -21,7 +21,8 @@ from app.domain.opportunity_lifecycle import EndReason, OpportunityState, Tracke
 from app.services.ingestion.repository import IngestionRepository
 from app.services.opportunities.repository import OpportunityRepository
 from tests.conftest import client_for, make_settings
-from tests.opportunity_helpers import T0, ad, buy_leg, profile, sell_leg
+from tests.cost_helpers import T0, no_costs, verified_costs
+from tests.opportunity_helpers import ad, buy_leg, sell_leg
 from tests.test_database import (  # noqa: F401 - pytest fixtures
     KEY,
     OBSERVED,
@@ -52,7 +53,7 @@ def repository(migrated: Database) -> Iterator[OpportunityRepository]:  # noqa: 
 
 def tracked(public_id: str = ID_1, *, cost: bool = True) -> TrackedOpportunity:
     from app.domain.opportunity import evaluate_cycle
-    from app.domain.provider import DataMode
+    from app.domain.provider import DataMode, FreshnessState
     from tests.opportunity_helpers import PAIR
 
     evaluation = evaluate_cycle(
@@ -61,7 +62,8 @@ def tracked(public_id: str = ID_1, *, cost: bool = True) -> TrackedOpportunity:
         pair=PAIR,
         provider_id="binance",
         data_mode=DataMode.LIVE,
-        profile=profile() if cost else None,
+        freshness=FreshnessState.LIVE,
+        costs=verified_costs() if cost else no_costs(),
     )
     assert evaluation is not None
     return TrackedOpportunity(
@@ -131,8 +133,10 @@ def test_constraints_guard_profitability_and_lifecycle(repository: OpportunityRe
 
 
 def test_cost_profiles_are_recorded_once(repository: OpportunityRepository) -> None:
-    assert repository.record_cost_profile(profile(), T0) is True
-    assert repository.record_cost_profile(profile(), T0 + timedelta(hours=1)) is False
+    assert repository.record_cost_profile(verified_costs(), T0) is True
+    assert repository.record_cost_profile(verified_costs(), T0 + timedelta(hours=1)) is False
+    with pytest.raises(ValueError, match="approved"):
+        repository.record_cost_profile(no_costs(), T0)
 
 
 def test_merchant_history_aggregates_pseudonymous_observations(
@@ -193,8 +197,10 @@ def test_opportunities_end_to_end_with_recorded_binance_data(
         opportunities = body["data"]
         assert opportunities, "the recorded market has a positive spread"
         first = opportunities[0]
-        assert first["profitability"] == "GROSS_ONLY"  # no cost profile configured
-        assert first["net_profit"] is None
+        assert first["profitability"] == "GROSS_ONLY"  # nothing is verified
+        assert first["projection"] is None
+        assert first["gate"]["status"] == "BLOCKED"
+        assert first["gate"]["blockers"][0]["code"] == "PROFILE_MISSING"
         assert first["freshness"]["state"] == "LIVE"
         buy_price = Decimal(first["buy"]["advertisement"]["price"])
         sell_price = Decimal(first["sell"]["advertisement"]["price"])
@@ -214,8 +220,13 @@ def test_opportunities_end_to_end_with_recorded_binance_data(
 
         detail = client.get(f"/api/v1/opportunities/{first['id']}").json()["data"]
         assert detail["id"] == first["id"]
-        stored = client.get("/api/v1/opportunities", params={"state": "all"}).json()["data"]
-        assert first["id"] in {o["id"] for o in stored}
+        # The evaluation is visible before its write finishes, so wait for the stored row.
+        stored: set[str] = set()
+        while first["id"] not in stored and time.monotonic() < deadline:
+            time.sleep(0.1)
+            history = client.get("/api/v1/opportunities", params={"state": "all"}).json()["data"]
+            stored = {o["id"] for o in history}
+        assert first["id"] in stored
 
         merchants = client.get("/api/v1/merchants").json()["data"]
         assert merchants

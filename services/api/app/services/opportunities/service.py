@@ -5,6 +5,8 @@ calls a provider: evaluation uses data that is already collected and freshness-c
 
 * Only **fresh** slices (LIVE, or MOCK in simulation) feed the engine; stale data cannot create
   or sustain an opportunity.
+* Net figures come only from the profitability gate (domain/profitability.py). The gate is
+  applied when a cycle is evaluated and again whenever a result is read.
 * Every qualifying cycle is tracked through its lifecycle (domain/opportunity_lifecycle.py).
 * Changes are persisted in batches on the ingestion flush schedule, so the engine adds no extra
   database wake-ups. Opportunities left open by a previous process are closed at start-up.
@@ -26,7 +28,6 @@ from typing import Final
 from anyio import to_thread
 
 from app.core.config import Settings
-from app.domain.costs import CostProfile
 from app.domain.ingestion import SnapshotStatus
 from app.domain.market import TradeDirection, TradingPair
 from app.domain.opportunity import (
@@ -44,7 +45,9 @@ from app.domain.opportunity_lifecycle import (
     TrackedOpportunity,
     advance,
 )
-from app.domain.provider import FreshnessState
+from app.domain.profitability import recheck
+from app.domain.provider import DataMode, FreshnessState
+from app.services.costs.service import CostService
 from app.services.ingestion.service import IngestionService
 from app.services.opportunities.repository import OpportunityRepository
 
@@ -106,12 +109,13 @@ class OpportunityService:
         config: OpportunityConfig,
         ingestion: IngestionService,
         repository: OpportunityRepository | None,
-        profile: CostProfile | None,
+        costs: CostService,
         clock: Clock | None = None,
         new_id: Callable[[], str] | None = None,
     ) -> None:
         self.config = config
-        self.profile = profile
+        self.costs = costs
+        self._recorded_costs: str | None = None
         self._ingestion = ingestion
         self._repository = repository
         self._clock = clock or (lambda: datetime.now(UTC))
@@ -122,7 +126,7 @@ class OpportunityService:
 
     # --- lifecycle ---------------------------------------------------------------------
     async def start(self) -> None:
-        """Close opportunities a previous process left open and record the cost profile."""
+        """Close opportunities a previous process left open and load the verified costs."""
 
         if not self.config.enabled:
             return
@@ -135,16 +139,16 @@ class OpportunityService:
                 repository.close_open, now, EndReason.ENGINE_RESTARTED
             )
             self.state.restarted_closed = closed
-            if self.profile is not None:
-                await to_thread.run_sync(repository.record_cost_profile, self.profile, now)
         except Exception as exc:
             logger.error(
                 "opportunity storage start-up failed", extra={"error_class": type(exc).__name__}
             )
+        await self.costs.refresh_if_due()
+        profile = self.costs.current().profile_version
         logger.info(
             "opportunity engine started",
             extra={
-                "cost_profile": self.profile.version if self.profile else None,
+                "settlement_profile_version": profile.version if profile else None,
                 "closed_from_previous_run": self.state.restarted_closed,
             },
         )
@@ -156,6 +160,7 @@ class OpportunityService:
     async def on_cycle(self) -> None:
         """Ingestion cycle listener: evaluate, then persist if due."""
 
+        await self.costs.refresh_if_due()
         self.evaluate()
         await self.flush()
 
@@ -195,6 +200,7 @@ class OpportunityService:
         slices, view, fresh_count = self._market()
         provider_id = self._ingestion.provider_id
         data_mode = self._ingestion.data_mode
+        costs = self.costs.current()
         qualifying = {}
         for pair, by_direction in slices.items():
             qualifying.update(
@@ -204,7 +210,11 @@ class OpportunityService:
                     pair=pair,
                     provider_id=provider_id,
                     data_mode=data_mode,
-                    profile=self.profile,
+                    # Only fresh slices reach this point (see _market).
+                    freshness=FreshnessState.MOCK
+                    if data_mode is DataMode.MOCK
+                    else FreshnessState.LIVE,
+                    costs=costs,
                     thresholds=self.config.thresholds,
                 )
             )
@@ -260,26 +270,52 @@ class OpportunityService:
     def is_fresh(self, item: TrackedOpportunity) -> bool:
         """Re-check, at read time, that both legs still come from fresh slices."""
 
+        return self._leg_freshness(item) in _FRESH
+
+    def _leg_freshness(self, item: TrackedOpportunity) -> FreshnessState:
+        """Freshness of the newest data for both legs: the worse of the two."""
+
         legs = (item.evaluation.buy, item.evaluation.sell)
         current = {
             (q.query.direction, q.query.payment_method_id): q.last_ok
             for q in self._ingestion.latest()
         }
+        state = FreshnessState.UNAVAILABLE
         for leg in legs:
-            record = current.get((leg.direction, leg.payment_method_id))
-            if self._ingestion.freshness(record).state not in _FRESH:
-                return False
-        return True
+            state = self._ingestion.freshness(
+                current.get((leg.direction, leg.payment_method_id))
+            ).state
+            if state not in _FRESH:
+                return state
+        return state
+
+    def present(self, item: TrackedOpportunity) -> TrackedOpportunity:
+        """The item as it may be shown now: its net figure is withheld unless the gate still
+        passes. Every read path must use this, including rows loaded from storage."""
+
+        e = item.evaluation
+        gate = recheck(
+            e.gate,
+            self.costs.current(),
+            data_mode=e.data_mode,
+            freshness=self._leg_freshness(item),
+            is_open=item.state.is_open and item.id in {t.id for t in self.state.open.values()},
+            fingerprint=e.cost_profile_sha256,
+        )
+        if gate is e.gate:
+            return item
+        return item.model_copy(update={"evaluation": e.withheld(gate)})
 
     def active(self) -> list[TrackedOpportunity]:
         """Open opportunities whose data is still fresh, best first."""
 
-        fresh = [t for t in self.state.open.values() if self.is_fresh(t)]
+        fresh = [self.present(t) for t in self.state.open.values() if self.is_fresh(t)]
         order = {e.key: i for i, e in enumerate(rank(t.evaluation for t in fresh))}
         return sorted(fresh, key=lambda t: order[t.key])
 
     def find(self, public_id: str) -> TrackedOpportunity | None:
-        return next((t for t in self.state.open.values() if t.id == public_id), None)
+        found = next((t for t in self.state.open.values() if t.id == public_id), None)
+        return self.present(found) if found is not None else None
 
     @property
     def pending_writes(self) -> int:
@@ -312,8 +348,22 @@ class OpportunityService:
                 del self._pending[key]
         self.state.last_flush_at = now
         self.state.last_flush_failed = False
+        await self._record_costs(repository, now)
         await self._purge_if_due(now)
         return written
+
+    async def _record_costs(self, repository: OpportunityRepository, now: datetime) -> None:
+        """Store which verified costs were in use, so stored results can be recomputed."""
+
+        costs = self.costs.current()
+        if costs.fingerprint is None or costs.fingerprint == self._recorded_costs:
+            return
+        try:
+            await to_thread.run_sync(repository.record_cost_profile, costs, now)
+        except Exception as exc:
+            logger.error("cost record failed", extra={"error_class": type(exc).__name__})
+            return
+        self._recorded_costs = costs.fingerprint
 
     async def _purge_if_due(self, now: datetime) -> None:
         repository = self._repository
@@ -336,13 +386,13 @@ def build_opportunity_service(
     settings: Settings,
     ingestion: IngestionService,
     repository: OpportunityRepository | None,
-    profile: CostProfile | None,
+    costs: CostService,
 ) -> OpportunityService:
     service = OpportunityService(
         config=OpportunityConfig.from_settings(settings),
         ingestion=ingestion,
         repository=repository,
-        profile=profile,
+        costs=costs,
     )
     if service.config.enabled:
         ingestion.add_cycle_listener(service.on_cycle)

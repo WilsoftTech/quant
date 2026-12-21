@@ -1,62 +1,52 @@
-# Wilsoft Quant cost profile: FORMAT EXAMPLE WITH FICTITIOUS VALUES.
+# Example settlement profile. EVERY VALUE IS FICTITIOUS: copy it to a *.local.toml file
+# (git-ignored), describe your own situation, then import it:
 #
-# Do NOT use these numbers. Copy this file to `cost_profiles/<name>.local.toml` (git-ignored),
-# replace every value with the tariff you have verified, record where it came from, and point
-# COST_PROFILE_PATH at it. See docs/decisions/0009-cost-profiles.md.
+#   uv run python -m scripts.cost_profiles import cost_profiles/mine.local.toml --by "Your Name"
 #
-# Rules
-# * Every amount is in the fiat currency below (UGX: whole shillings). Ratios are fractions:
-#   0.005 = 0.5 %. Numbers are read exactly (never as binary floats).
-# * A cost you have not verified must be "UNKNOWN" (or left out). The engine then reports the
-#   affected opportunities as GROSS ONLY and never as net profitable. Write 0 only for a cost
-#   you have confirmed is free.
-# * Rails are Binance payment-method identifiers, exactly as in INGESTION_PAYMENT_METHODS.
+# It is stored unreviewed. Verify it like a tariff before it takes effect (docs/decisions/0012).
 
-version = "example-0"
-source = "FICTITIOUS example values for the file format only. Not real tariffs."
-as_of = 2026-12-20
+[settlement_profile]
+key = "example-operator"
+description = "Fictitious example"
 asset = "USDT"
 fiat = "UGX"
+# Fiat available for one cycle, including the charge for sending it.
+capital_ceiling = "1000000"
+# Largest share of an ad's available quantity you expect to get (0 to 1).
+max_ad_share = "0.5"
+# Ignore counterparties with fewer orders in 30 days.
+min_counterparty_orders = 20
+# Binance does not document the unit of ad limits. true = you accept using them as USDT.
+accept_unverified_ad_limits = false
 
-# Largest fiat amount to commit to one cycle (optional).
-capital_ceiling = 1000000
+# Assumptions, not charges. All three must be stated; "0" means you choose no buffer.
+[settlement_profile.buffers]
+slippage_ratio = "0.001"
+risk_ratio = "0.001"
+fixed = "500"
 
-[p2p_fees]
-# Fee charged to you as a taker, as a fraction of the traded asset quantity.
-buy_taker_fee_ratio = "UNKNOWN"
-sell_taker_fee_ratio = "UNKNOWN"
+# Which exchange tariffs apply to your account. The engine answers ads, so it uses the takers.
+[settlement_profile.p2p]
+buy_taker = "binance-p2p-buy-taker"
+sell_taker = "binance-p2p-sell-taker"
 
-[rails.MTNMobileMoney]
-# Sending money to a seller. Banded tariffs: the fee for amounts up to and including `up_to`.
-send_fee = { tiers = [
-  { up_to = 100000, fixed = 1000 },
-  { up_to = 1000000, fixed = 5000 },
-  { up_to = 5000000, fixed = 10000 },
-] }
-# Receiving money from a buyer.
-receive_fee = { fixed = 0 }
-max_send_per_transaction = 5000000
-max_receive_per_transaction = 5000000
-settlement_minutes = 5
+# One route per rail pair: what really happens to the money. The proceeds stay in the wallet here.
+[[settlement_profile.routes]]
+buy_rail = "MTNMobileMoney"
+sell_rail = "MTNMobileMoney"
+outcome = "WALLET_RETAINED"
+steps = [
+  { action = "PAY_SELLER", rail = "MTNMobileMoney", tariffs = ["mtn-ug-wallet-send"], minutes = 5 },
+  { action = "RECEIVE_PAYMENT", rail = "MTNMobileMoney", tariffs = ["mtn-ug-wallet-receive"], minutes = 5 },
+]
 
-[rails.airtelmoney]
-send_fee = { fixed = 500, ratio = 0.005, maximum = 15000 }
-receive_fee = "UNKNOWN"
-max_send_per_transaction = "UNKNOWN"
-settlement_minutes = 5
-
-[rails.BANK]
-send_fee = "UNKNOWN"
-receive_fee = "UNKNOWN"
-
-# Moving your own money between rails after a cross-rail cycle.
-[[transfers]]
-from_rail = "airtelmoney"
-to_rail = "MTNMobileMoney"
-fee = { fixed = 2000 }
-minutes = 15
-
-[[transfers]]
-from_rail = "MTNMobileMoney"
-to_rail = "airtelmoney"
-fee = "UNKNOWN"
+# Sold through Airtel, then withdrawn as cash: the agent fee and the withdrawal tax both apply.
+[[settlement_profile.routes]]
+buy_rail = "MTNMobileMoney"
+sell_rail = "airtelmoney"
+outcome = "CASH_WITHDRAWN"
+steps = [
+  { action = "PAY_SELLER", rail = "MTNMobileMoney", tariffs = ["mtn-ug-wallet-send"], minutes = 5 },
+  { action = "RECEIVE_PAYMENT", rail = "airtelmoney", tariffs = ["airtel-ug-wallet-receive"], minutes = 5 },
+  { action = "CASH_WITHDRAWAL", rail = "airtelmoney", tariffs = ["airtel-ug-agent-withdrawal", "airtel-ug-withdrawal-tax"] },
+]
