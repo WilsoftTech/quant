@@ -6,13 +6,14 @@ aliases from ``app.database.types``; floating-point columns are never used for m
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -21,13 +22,14 @@ from sqlalchemy import (
     SmallInteger,
     String,
     UniqueConstraint,
+    Uuid,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
-from app.database.types import CryptoAmount, ExchangeRateValue, RatioValue
+from app.database.types import CryptoAmount, ExchangeRateValue, FiatAmount, RatioValue
 
 NAMING_CONVENTION = {
     "ix": "ix_%(column_0_label)s",
@@ -241,4 +243,97 @@ class ProviderAlert(Base):
             postgresql_where=text("resolved_at IS NULL"),
         ),
         Index("ix_provider_alerts_opened_at", "opened_at"),
+    )
+
+
+class CostProfileRecord(Base):
+    """A cost profile the engine has used, identified by the SHA-256 of its file.
+
+    The profile values themselves stay in the operator's file; this row records which version
+    (source, as-of date, hash) produced an opportunity. See docs/decisions/0009.
+    """
+
+    __tablename__ = "cost_profiles"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    version: Mapped[str] = mapped_column(String(64))
+    content_sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    source: Mapped[str] = mapped_column(String(500))
+    as_of: Mapped[date] = mapped_column(Date)
+    first_loaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name="content_sha256_format"),
+    )
+
+
+_OPPORTUNITY_STATES = "'DETECTED', 'ACTIVE', 'EXPIRED', 'INVALIDATED'"
+
+
+class OpportunityRecord(Base):
+    """One detected arbitrage cycle and its lifecycle (docs/decisions/0010).
+
+    Key figures are NUMERIC columns; ``details`` holds the full evaluation (legs, cost lines,
+    warnings) as JSON with decimals as strings, so the opportunity can be recomputed exactly.
+    Retention: ``OPPORTUNITY_RETENTION_DAYS`` (default 90) after it ended.
+    """
+
+    __tablename__ = "opportunities"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), unique=True)
+    opportunity_key: Mapped[str] = mapped_column(String(300))
+    provider_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("data_providers.id", ondelete="RESTRICT")
+    )
+    data_mode: Mapped[str] = mapped_column(String(8))
+    asset_code: Mapped[str] = mapped_column(String(10))
+    fiat_code: Mapped[str] = mapped_column(String(3))
+    kind: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(16))
+    profitability: Mapped[str] = mapped_column(String(16))
+    buy_payment_method_id: Mapped[str] = mapped_column(String(64))
+    sell_payment_method_id: Mapped[str] = mapped_column(String(64))
+    buy_advertisement_id: Mapped[str] = mapped_column(String(64))
+    sell_advertisement_id: Mapped[str] = mapped_column(String(64))
+    buy_price: Mapped[Decimal] = mapped_column(ExchangeRateValue)
+    sell_price: Mapped[Decimal] = mapped_column(ExchangeRateValue)
+    quantity: Mapped[Decimal] = mapped_column(CryptoAmount)
+    fiat_paid: Mapped[Decimal] = mapped_column(FiatAmount)
+    fiat_received: Mapped[Decimal] = mapped_column(FiatAmount)
+    gross_profit: Mapped[Decimal] = mapped_column(FiatAmount)
+    gross_spread_ratio: Mapped[Decimal] = mapped_column(RatioValue)
+    total_costs: Mapped[Decimal | None] = mapped_column(FiatAmount)
+    net_profit: Mapped[Decimal | None] = mapped_column(FiatAmount)
+    net_return_ratio: Mapped[Decimal | None] = mapped_column(RatioValue)
+    capital_required: Mapped[Decimal] = mapped_column(FiatAmount)
+    limits_verified: Mapped[bool] = mapped_column(Boolean)
+    cost_profile_version: Mapped[str | None] = mapped_column(String(64))
+    cost_profile_sha256: Mapped[str | None] = mapped_column(String(64))
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    end_reason: Mapped[str | None] = mapped_column(String(32))
+    details: Mapped[dict[str, object]] = mapped_column(JSONB)
+
+    __table_args__ = (
+        CheckConstraint("data_mode IN ('LIVE', 'MOCK')", name="data_mode"),
+        CheckConstraint("kind IN ('SAME_RAIL', 'CROSS_RAIL')", name="kind"),
+        CheckConstraint(f"state IN ({_OPPORTUNITY_STATES})", name="state"),
+        CheckConstraint("profitability IN ('NET_PROFITABLE', 'GROSS_ONLY')", name="profitability"),
+        CheckConstraint(
+            "(profitability = 'NET_PROFITABLE') = (net_profit IS NOT NULL)",
+            name="net_profit_known",
+        ),
+        CheckConstraint(
+            "(state IN ('DETECTED', 'ACTIVE')) = (ended_at IS NULL)", name="ended_consistent"
+        ),
+        CheckConstraint("(ended_at IS NULL) = (end_reason IS NULL)", name="end_reason_consistent"),
+        CheckConstraint("buy_price > 0 AND sell_price > buy_price", name="prices"),
+        CheckConstraint("quantity > 0", name="quantity_positive"),
+        CheckConstraint("gross_profit > 0", name="gross_profit_positive"),
+        CheckConstraint("ended_at IS NULL OR ended_at >= detected_at", name="ended_order"),
+        Index("ix_opportunities_state", "state"),
+        Index("ix_opportunities_detected_at", "detected_at"),
     )

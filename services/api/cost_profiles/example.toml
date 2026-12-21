@@ -1,0 +1,62 @@
+# Wilsoft Quant cost profile: FORMAT EXAMPLE WITH FICTITIOUS VALUES.
+#
+# Do NOT use these numbers. Copy this file to `cost_profiles/<name>.local.toml` (git-ignored),
+# replace every value with the tariff you have verified, record where it came from, and point
+# COST_PROFILE_PATH at it. See docs/decisions/0009-cost-profiles.md.
+#
+# Rules
+# * Every amount is in the fiat currency below (UGX: whole shillings). Ratios are fractions:
+#   0.005 = 0.5 %. Numbers are read exactly (never as binary floats).
+# * A cost you have not verified must be "UNKNOWN" (or left out). The engine then reports the
+#   affected opportunities as GROSS ONLY and never as net profitable. Write 0 only for a cost
+#   you have confirmed is free.
+# * Rails are Binance payment-method identifiers, exactly as in INGESTION_PAYMENT_METHODS.
+
+version = "example-0"
+source = "FICTITIOUS example values for the file format only. Not real tariffs."
+as_of = 2026-12-20
+asset = "USDT"
+fiat = "UGX"
+
+# Largest fiat amount to commit to one cycle (optional).
+capital_ceiling = 1000000
+
+[p2p_fees]
+# Fee charged to you as a taker, as a fraction of the traded asset quantity.
+buy_taker_fee_ratio = "UNKNOWN"
+sell_taker_fee_ratio = "UNKNOWN"
+
+[rails.MTNMobileMoney]
+# Sending money to a seller. Banded tariffs: the fee for amounts up to and including `up_to`.
+send_fee = { tiers = [
+  { up_to = 100000, fixed = 1000 },
+  { up_to = 1000000, fixed = 5000 },
+  { up_to = 5000000, fixed = 10000 },
+] }
+# Receiving money from a buyer.
+receive_fee = { fixed = 0 }
+max_send_per_transaction = 5000000
+max_receive_per_transaction = 5000000
+settlement_minutes = 5
+
+[rails.airtelmoney]
+send_fee = { fixed = 500, ratio = 0.005, maximum = 15000 }
+receive_fee = "UNKNOWN"
+max_send_per_transaction = "UNKNOWN"
+settlement_minutes = 5
+
+[rails.BANK]
+send_fee = "UNKNOWN"
+receive_fee = "UNKNOWN"
+
+# Moving your own money between rails after a cross-rail cycle.
+[[transfers]]
+from_rail = "airtelmoney"
+to_rail = "MTNMobileMoney"
+fee = { fixed = 2000 }
+minutes = 15
+
+[[transfers]]
+from_rail = "MTNMobileMoney"
+to_rail = "airtelmoney"
+fee = "UNKNOWN"

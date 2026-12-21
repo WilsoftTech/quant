@@ -2,23 +2,24 @@
 
 **Market Intelligence. Precision Trading.** A P2P cryptocurrency market-intelligence platform by Wilsoft Labs, starting with **USDT/UGX** on Binance P2P (MTN MoMo, Airtel Money, bank transfer).
 
-> **Status: Phase 02 (live market-data ingestion) complete.** The system is **read-only**: it cannot place trades, move funds or release escrow. There is **no authentication yet**, so run it only on localhost or a protected private network. See [ROADMAP.md](ROADMAP.md).
+> **Status: Phase 03 (arbitrage and profitability engine) implemented**. The system is **read-only**: it analyses opportunities but cannot place trades, move funds or release escrow. Opportunities are indicative, not financial advice. There is **no authentication yet**, so run it only on localhost or a protected private network. See [ROADMAP.md](ROADMAP.md).
 
 ## Contents
 [Overview](#overview) · [Architecture](#architecture) · [Prerequisites](#prerequisites) · [Installation](#installation) · [Environment](#environment-setup) · [Local development](#local-development) · [Docker](#docker) · [Testing](#testing) · [API](#api) · [Limitations](#current-limitations) · [Troubleshooting](#troubleshooting)
 
 ## Overview
 
-| Area | State after Phase 02 |
+| Area | State after Phase 03 |
 |---|---|
-| Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history, alerts |
+| Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history, alerts, opportunities, cost profile, merchants |
 | Market data | Mock provider (explicit opt-in, labelled *simulation*) and Binance P2P provider (public endpoints verified live 2026-12-20) |
 | Ingestion | In-process scheduler (off by default): polls every payment method in both directions, spaced requests, jittered exponential backoff, freshness/staleness, provider alerts, hourly retention ([ADR 0007](docs/decisions/0007-in-process-ingestion-scheduler.md)) |
-| Storage | NUMERIC snapshot summaries (90 days) and ad-level rows (7 days); advertiser nicknames replaced by an HMAC pseudonym ([ADR 0008](docs/decisions/0008-snapshot-storage-minimization-retention.md)) |
+| Storage | NUMERIC snapshot summaries (90 days) and ad-level rows (7 days); advertiser nicknames replaced by an HMAC pseudonym ([ADR 0008](docs/decisions/0008-snapshot-storage-minimization-retention.md)); opportunities (ended ones 90 days) and loaded cost-profile versions |
+| Opportunity engine | Same-rail and cross-rail buy-then-sell cycles after every ingestion cycle: sizing within every known bound, conservative rounding, operator cost profile (unknown costs ⇒ *gross only*), thresholds, lifecycle `DETECTED → ACTIVE → EXPIRED / INVALIDATED`, merchant reliability score ([ADR 0009](docs/decisions/0009-operator-cost-profiles.md)–[0011](docs/decisions/0011-merchant-reliability-score.md)) |
 | Financial core | Decimal-only money, quantity and rate types; documented rounding policy |
-| Database | SQLAlchemy 2 + Alembic (`0002`); Neon provisioned (Postgres only); local Postgres via Docker |
-| Frontend | Next.js terminal shell: overview, markets (ingestion status, alerts, live ad feed per payment method), settings; planned sections clearly marked |
-| Docs | Architecture, precision, data model, threat model, Binance feasibility report, ADRs 0001–0008, phase reports |
+| Database | SQLAlchemy 2 + Alembic (`0003`); Neon provisioned (Postgres only, at `0003`); local Postgres via Docker |
+| Frontend | Next.js terminal shell: overview, markets (ingestion status, alerts, live ad feed per payment method), opportunities (cost breakdown, gross-only labelling), merchants (scores, stored history), settings; planned sections clearly marked |
+| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0011, phase plans and reports |
 
 ## Architecture
 
@@ -104,6 +105,9 @@ Key API settings:
 | `INGESTION_FLUSH_INTERVAL_SECONDS` | `0` | `0` writes every cycle; e.g. `900` batches writes so Neon can scale to zero. |
 | `ADVERTISER_PSEUDONYM_KEY` | empty | HMAC key (≥ 32 characters). Nicknames are never stored. |
 | `ADVERTISEMENT_RETENTION_DAYS` / `MARKET_SUMMARY_RETENTION_DAYS` | `7` / `90` | Retention of ad-level rows / snapshot summaries. |
+| `COST_PROFILE_PATH` | empty | Operator cost profile (TOML, [ADR 0009](docs/decisions/0009-operator-cost-profiles.md)). Empty = every opportunity is *gross only*. An invalid file stops startup. |
+| `OPPORTUNITY_MIN_NET_PROFIT` / `OPPORTUNITY_MIN_NET_RETURN_RATIO` / `OPPORTUNITY_MIN_COUNTERPARTY_SCORE` | `0` / `0` / `0` | Thresholds an opportunity must clear (fiat, ratio, score 0–1). |
+| `OPPORTUNITY_MAX_PER_RAIL_PAIR` / `OPPORTUNITY_RETENTION_DAYS` | `5` / `90` | Open opportunities per (buy rail, sell rail) / retention of ended ones. |
 | `LIVE_TRADING_ENABLED`, `WITHDRAWALS_ENABLED`, `PAYMENT_AUTOMATION_ENABLED` | `false` | **Setting any to `true` aborts startup.** |
 
 The API validates configuration at startup and refuses unsafe combinations (mock or debug in production, wildcard CORS, non-Binance hosts, missing database in production, …).
@@ -144,7 +148,10 @@ uv run python -c "import secrets; print(secrets.token_urlsafe(48))"   # paste as
 # in services/api/.env: INGESTION_ENABLED=true, ADVERTISER_PSEUDONYM_KEY=<value>
 uv run python -m app
 ```
-The Markets page then shows ingestion status, open alerts and the latest ads per payment method. Run only **one** API instance with ingestion on. On Neon, polling keeps the compute awake (cost): set `INGESTION_FLUSH_INTERVAL_SECONDS=900` or keep ingestion off when not needed. One manual cycle without the scheduler: `uv run python -m scripts.ingest_once --dry-run` (drop `--dry-run` to store).
+The Markets page then shows ingestion status, open alerts and the latest ads per payment method; the Opportunities and Merchants pages fill after the first cycle. Run only **one** API instance with ingestion on. On Neon, polling keeps the compute awake (cost): set `INGESTION_FLUSH_INTERVAL_SECONDS=900` or keep ingestion off when not needed. One manual cycle without the scheduler: `uv run python -m scripts.ingest_once --dry-run` (drop `--dry-run` to store).
+
+### Cost profile (net profitability)
+Without a cost profile the engine reports **gross** spreads only. To get net figures, copy `services/api/cost_profiles/example.toml` (fictitious values) to e.g. `cost_profiles/mine.local.toml` (git-ignored), replace every value with a tariff you have verified (or leave it `"UNKNOWN"`), record the `source` and `as_of` date, and set `COST_PROFILE_PATH=cost_profiles/mine.local.toml`. Restart the API after each change. `GET /api/v1/cost-profile` lists the costs that are still unknown. Under Docker Compose the folder is mounted read-only at `/app/cost_profiles`.
 
 ## Docker
 
@@ -204,12 +211,19 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 | GET | `/api/v1/markets/snapshots/latest` | Newest snapshot per (direction, payment method) with its ads, freshness-labelled. Empty when ingestion is off. |
 | GET | `/api/v1/markets/history?direction=USER_BUYS_ASSET&payment_method=MTNMobileMoney&hours=24` | Stored summaries for one slice (1–72 h). 503 without a database. |
 | GET | `/api/v1/alerts?state=active\|all&limit=50` | Provider and data-quality alerts, newest first. 503 without a database. |
+| GET | `/api/v1/opportunities?state=active\|all&limit=50` | Active opportunities (memory, freshness re-checked) or recent history (database; 503 without one) |
+| GET | `/api/v1/opportunities/{id}` | One opportunity with its full cost breakdown, size bounds and warnings |
+| GET | `/api/v1/opportunities/engine` | Engine state, thresholds, counters and cost-profile summary |
+| GET | `/api/v1/cost-profile` | Active cost profile and the costs still unknown |
+| GET | `/api/v1/merchants` | Counterparties in the newest snapshots with reliability score and grade (pseudonyms only) |
+| GET | `/api/v1/merchants/{advertiser_key}` | Stored observation history of one pseudonym (database; 503 without one) |
 
 Success: `{"data": …, "meta": {"request_id", "generated_at", "data_mode"}}`. Error: `{"error": {"code", "message", "request_id", "details"}}`. Decimals are strings. Every response has an `X-Request-ID`. Interactive docs: http://127.0.0.1:8000/docs (disabled in production).
 
 ## Current limitations
-* Read-only by design. No arbitrage engine, notifications or accounting yet (see the roadmap).
-* Ingestion runs in the API process: one instance only (ADR 0007). Ad-level history covers 7 days; the snapshots are not yet used for calculations (Phase 03).
+* Read-only by design. Opportunities are analysis only; no notifications, charts or accounting yet (see the roadmap).
+* Net profit depends entirely on the operator's cost profile; none is shipped (only a fictitious example). The Binance limit unit is still undocumented, so every opportunity carries a `LIMIT_UNIT_UNVERIFIED` warning (feasibility report §14).
+* Ingestion runs in the API process: one instance only (ADR 0007). Ad-level history covers 7 days. The opportunity engine runs only while ingestion is on.
 * No authentication: do not expose publicly.
 * Binance public endpoints: no published rate limits or SLA, top 20 ads per query, limit units undocumented, commercial terms unresolved ([feasibility report](docs/api/BINANCE_P2P_FEASIBILITY.md)).
 * Binance data-usage terms for stored history are still under review; storage is minimized meanwhile (ADR 0008). Tests use local Postgres.

@@ -57,8 +57,36 @@ Intermediate results are **never** rounded. Rounding is applied only when a valu
 ## 6. Provider data specifics (Binance P2P)
 
 * `monthFinishRate` and `positiveRate` are **fractions in [0, 1]**, not percentages. Validated as such.
-* `minTransAmount` / `maxTransAmount` units are undocumented. Observed: asset units. They are stored with `unit_verified = false` and must not be used as authoritative until verified (see the feasibility report).
+* `minTransAmount` / `maxTransAmount` units are undocumented. Observed: asset units. They are stored with `unit_verified = false` and must not be used as authoritative until verified (see the feasibility report §5). The Phase 03 engine uses them as asset limits but marks every opportunity `limits_verified = false` with the `LIMIT_UNIT_UNVERIFIED` warning, and they are never the only size bound (available quantity always applies).
 
 ## 7. Testing
 
 `tests/test_precision.py` and `tests/test_money.py` cover: float rejection, non-finite rejection, exact decimal sums, every rounding mode and side (including negatives), ISO minor units, currency mismatch, rate conversion and the 34-digit context. `tests/test_database.py` proves exact NUMERIC round-trips through PostgreSQL.
+
+`tests/test_opportunity_domain.py` covers the Phase 03 formulas below: a hand-calculated cycle, every size bound, fiat-denominated limits, rounding direction, fee tiers, unknown costs, cross-rail transfers, and a seeded randomized test (400 cycles) asserting that the amount paid is never below the exact value, the amount received never above it, costs are never under-counted, a qualifying cycle always has a positive exact net profit, and adding costs never adds profit.
+
+## 8. Opportunity evaluation (Phase 03)
+
+Code: `app/domain/opportunity.py`, `app/domain/costs.py`. Definition and lifecycle: ADR 0010. Notation: `q` quantity of asset, `p_b` buy-ad price, `p_s` sell-ad price (fiat per asset), `m` the fiat's ISO minor units (UGX: 0). ↑ = `ROUND_CEILING` (user pays), ↓ = `ROUND_FLOOR` (user receives), both via `round_fiat(…, side)`.
+
+| Value | Formula | Rounding |
+|---|---|---|
+| Size `q` | `min(every known bound)`; limits in `FIAT` units are divided by the ad's price; rail limits and the capital ceiling by `p_b` (send, capital) or `p_s` (receive). Must be ≥ both ads' minimum. | ↓ to the venue asset scale (Binance P2P: 2) |
+| Fiat paid | `q × p_b` | ↑ to `m` |
+| Proceeds (exact) | `q × p_s` | none: used for fees |
+| Fiat received | proceeds | ↓ to `m` |
+| Gross profit | received − paid | exact (both already rounded) |
+| Gross spread ratio | `(p_s − p_b) / p_b` | ↓ to 10 digits |
+| P2P fee, each leg | `ratio × proceeds` (asset given up is valued at the sell price) | ↑ to `m` |
+| Rail send fee (rail A) | `fee_A(fiat paid)` | ↑ to `m` |
+| Rail receive fee (rail B) | `fee_B(proceeds)` | ↑ to `m` |
+| Transfer fee B→A (cross-rail only) | `fee_BA(proceeds)` | ↑ to `m` |
+| Total costs | Σ cost lines | exact; **null if any line is unknown** |
+| Net profit | gross profit − total costs | exact; null if any cost is unknown |
+| Capital required | fiat paid + send fee (0 when unknown) | exact |
+| Net return ratio | net profit / capital required | ↓ to 10 digits |
+| Worst-case time | both payment windows + both rails' settlement minutes (+ transfer minutes) | null if any part is unknown |
+
+A fee schedule's value is `tier fixed + fixed + ratio × amount`, clamped to its `min`/`max`; an amount above the last tier has an unknown fee. Fees are computed on the **unrounded** proceeds, which are never below the rounded amount, so a fee can only come out higher. Every rounding step therefore moves profit down or leaves it unchanged.
+
+Display: the web app shows fiat with exactly two decimals (`fiat()`), and returns and spreads with two percent digits **truncated**, not rounded (`returnPercent()` in `features/opportunities/opportunities-view.tsx`), so the screen never shows more return than the engine computed.

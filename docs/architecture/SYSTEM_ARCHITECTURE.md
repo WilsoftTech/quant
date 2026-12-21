@@ -1,4 +1,4 @@
-# System Architecture (Phase 02)
+# System Architecture (Phase 03)
 
 ## 1. Shape: a modular monolith
 
@@ -11,11 +11,13 @@
    ├─ api/            HTTP layer: /health, /ready, /api/v1/*   (GET only)
    ├─ core/           settings, logging + redaction, errors, middleware
    ├─ services/       provider registry, readiness, markets, health records,
-   │                  ingestion/ (in-process scheduler, repository, read models)
+   │                  ingestion/ (in-process scheduler, repository, read models),
+   │                  opportunities/ (cost profile loader, engine, repository, views)
    ├─ providers/      MarketDataProvider contract
    │    ├─ mock.py        deterministic simulation (explicit opt-in)
    │    └─ binance/       public P2P Skill endpoints (read-only)
-   ├─ domain/         pure financial model: Decimal, Money, rates, directions
+   ├─ domain/         pure financial model: Decimal, Money, rates, directions,
+   │                  costs, opportunity evaluation and lifecycle, merchant score
    └─ database/       SQLAlchemy 2 (sync engine, psycopg 3) + Alembic
           │
           ▼
@@ -23,7 +25,7 @@
                local Docker Postgres 17 for development and tests
 ```
 
-There are no queues, caches, workers or separate services. Market-data ingestion (Phase 02) is one asyncio task inside the API process ([ADR 0007](../decisions/0007-in-process-ingestion-scheduler.md)). Additional infrastructure needs a measured requirement and an ADR (see `docs/decisions/0001`).
+There are no queues, caches, workers or separate services. Market-data ingestion (Phase 02) is one asyncio task inside the API process ([ADR 0007](../decisions/0007-in-process-ingestion-scheduler.md)); the opportunity engine (Phase 03) runs as a listener at the end of each ingestion cycle in the same process. Additional infrastructure needs a measured requirement and an ADR (see `docs/decisions/0001`).
 
 ## 2. Dependency direction
 
@@ -50,8 +52,8 @@ There are no queues, caches, workers or separate services. Market-data ingestion
 | Future integration | Where it plugs in |
 |---|---|
 | More exchanges (OKX, Bybit P2P, …) | New `MarketDataProvider` subclass + registry entry |
-| CoinGecko reference prices | A separate `ReferencePriceProvider` contract (not the P2P contract) |
-| Telegram alerts | A notification service consuming Phase 03 opportunities |
+| CoinGecko reference prices (Phase 04) | A separate `ReferencePriceProvider` contract (not the P2P contract) |
+| Telegram alerts (Phase 05) | A notification service consuming opportunity lifecycle changes (`OpportunityService` already produces them per cycle) |
 | AI providers | A service behind an interface in `services/`, gated by `AI_ENABLED` |
 | Mobile-money providers | Read-only statement/reconciliation adapters (Phase 07). No payment initiation without a new ADR and review. |
 
@@ -88,12 +90,37 @@ There are no queues, caches, workers or separate services. Market-data ingestion
 * **Single instance:** one API process while ingestion runs (no leader election).
 * **Privacy:** advertiser nicknames are replaced by keyed pseudonyms before anything is stored, logged or returned ([ADR 0008](../decisions/0008-snapshot-storage-minimization-retention.md)).
 
+## 6a. Opportunity engine (Phase 03)
+
+```text
+ IngestionService.run_cycle() ─▶ cycle listeners ─▶ OpportunityService.on_cycle()
+               │ in-memory latest slices only (no provider call, no DB read)
+               ▼
+   fresh slices ─▶ domain.opportunity.find_opportunities (every buy ad × sell ad, every rail pair)
+               │       evaluate_cycle: size, cash flows, costs from the cost profile, warnings
+               │       qualifies: thresholds + counterparty score (domain.merchant)
+               ▼
+   domain.opportunity_lifecycle.advance ─▶ DETECTED / ACTIVE / EXPIRED / INVALIDATED
+               │ open set in memory ─────────────▶ GET /opportunities, /opportunities/engine
+               ▼
+   material changes buffered ─▶ flush on INGESTION_FLUSH_INTERVAL_SECONDS ─▶ opportunities
+                                └▶ hourly purge of ended rows (OPPORTUNITY_RETENTION_DAYS)
+```
+
+* **Starts with ingestion:** the engine is enabled exactly when ingestion is. It adds no provider traffic.
+* **Cost profile:** an operator TOML file loaded once at start-up, fail closed, hash recorded in `cost_profiles` ([ADR 0009](../decisions/0009-operator-cost-profiles.md)). Without one, every result is gross only.
+* **Start-up:** rows left open by a previous process are closed with `ENGINE_RESTARTED`; the in-memory state starts empty.
+* **Isolation:** a failing engine never breaks ingestion. Listener exceptions are logged and swallowed, and a failed flush keeps changes buffered (capped at 2,000).
+* **Reads:** `/opportunities?state=active` and `/opportunities/engine` read memory and re-check freshness at read time. `/opportunities?state=all`, `/opportunities/{id}` (fallback for ended ones) and `/merchants/{key}` read the database. `/merchants` and `/cost-profile` read memory.
+* Definition, lifecycle and retention: [ADR 0010](../decisions/0010-opportunity-definition-lifecycle.md). Merchant score: [ADR 0011](../decisions/0011-merchant-reliability-score.md). Formulas: FINANCIAL_PRECISION.md §8.
+
 ## 7. Frontend
 
 * App Router with `cacheComponents` enabled. Pages are static shells, and live system data is fetched client-side from the API (`lib/api/client.ts`) with timeouts and abort handling.
 * `SystemStatusProvider` polls `/system/info` and the active provider's health every 30 s. It feeds the top bar indicators and the overview page.
 * Every market-data view shows a `DataModeBadge`. Mock mode also shows a simulation banner.
 * The markets page polls `/ingestion/status` and `/markets/snapshots/latest` every 15 s (memory reads). Each slice shows a `FreshnessBadge`, the last failed attempt if any, and active alerts. Decimal strings are formatted with string arithmetic (`lib/format.ts`), never `parseFloat`.
+* `/opportunities` polls `/opportunities/engine` and `/opportunities?state=active` every 15 s; each card shows profitability (net or *gross only*), data mode, freshness, warnings and an expandable cost breakdown. `/merchants` polls `/ingestion/status` and `/merchants` every 30 s and loads a counterparty's stored history on selection.
 * Planned sections render an explicit "Planned · Phase N" page with no data.
 
 ## 8. Runtime and deployment (current)
@@ -108,4 +135,5 @@ There are no queues, caches, workers or separate services. Market-data ingestion
 * Rate limiting and health caches are per process (in memory). Multiple replicas need a shared store.
 * The client IP behind a proxy or tunnel is the proxy's IP (`proxy_headers` disabled), so rate limiting is effectively global behind Cloudflare. Revisit with trusted-proxy configuration at deployment.
 * The sync DB engine runs in worker threads. Phase 02 ingestion writes about 6 snapshots (≈ 105 ad rows) per ≈ 78 s cycle in one transaction, far below what this design handles; revisit only on measured need (ADR 0005).
-* Ingestion is single-instance and in-process (ADR 0007). Running several API processes with ingestion on would duplicate polling and writes.
+* Ingestion is single-instance and in-process (ADR 0007). Running several API processes with ingestion on would duplicate polling and writes, and each process would run its own opportunity engine, closing the other's open rows at start-up.
+* The engine evaluates every buy ad against every sell ad: with 3 rails and 20 ads per slice that is at most 3 × 3 × 20 × 20 = 3,600 pure-Decimal evaluations per cycle (most stop at the price check), well inside one cycle interval.

@@ -42,7 +42,7 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         container = build_container(settings, transport=provider_transport)
         app.state.container = container
-        await container.ingestion.start()
+        await container.start()
         logger.info(
             "application started",
             extra={

@@ -72,6 +72,8 @@ STOP_FLUSH_TIMEOUT_SECONDS: Final = 15
 
 Clock = Callable[[], datetime]
 Sleep = Callable[[float], Awaitable[None]]
+#: Called after every cycle (successful or not), e.g. by the opportunity engine (Phase 03).
+CycleListener = Callable[[], Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,7 +185,13 @@ class IngestionService:
         self._buffer: list[SnapshotRecord] = []
         self._task: asyncio.Task[None] | None = None
         self._cycle_lock = asyncio.Lock()
+        self._listeners: list[CycleListener] = []
         self.state = IngestionState()
+
+    def add_cycle_listener(self, listener: CycleListener) -> None:
+        """Run ``listener`` after every cycle. A failing listener never stops ingestion."""
+
+        self._listeners.append(listener)
 
     # --- read model --------------------------------------------------------------------
     @property
@@ -330,10 +338,18 @@ class IngestionService:
             report = self._complete_cycle(records, rate_limited)
             await self._store(records)
             await self._update_alerts()
+            await self._notify_listeners()
             # Counted last: a reader that sees the cycle as completed also sees it stored.
             self.state.last_cycle_finished_at = self._clock()
             self.state.cycles_completed += 1
         return report
+
+    async def _notify_listeners(self) -> None:
+        for listener in self._listeners:
+            try:
+                await listener()
+            except Exception:
+                logger.exception("ingestion cycle listener failed")
 
     def _complete_cycle(self, records: list[SnapshotRecord], rate_limited: bool) -> CycleReport:
         for record in records:

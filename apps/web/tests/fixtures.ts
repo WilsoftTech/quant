@@ -3,6 +3,10 @@ import type {
   ApiEnvelope,
   IngestionStatus,
   LatestSnapshot,
+  MerchantDetailView,
+  MerchantSummaryView,
+  OpportunityEngineStatus,
+  OpportunityView,
   ProviderHealth,
   ProviderSummary,
   ReadinessReport,
@@ -226,4 +230,142 @@ export function stubFetch(routes: Record<string, { status?: number; body: unknow
       headers: { "Content-Type": "application/json" },
     });
   }) as typeof fetch;
+}
+
+export function opportunityEngine(
+  overrides: Partial<OpportunityEngineStatus> = {},
+): ApiEnvelope<OpportunityEngineStatus> {
+  const data: OpportunityEngineStatus = {
+    enabled: true,
+    provider_id: "binance",
+    data_mode: "LIVE",
+    cost_profile: {
+      version: "2026-12-test",
+      source: "Operator test tariffs",
+      as_of: "2026-12-01",
+      content_sha256: "ab".repeat(32),
+      capital_ceiling: "1000000",
+      unknown_items: [],
+    },
+    thresholds: { min_net_profit: "0", min_net_return_ratio: "0", min_counterparty_score: "0" },
+    max_per_rail_pair: 5,
+    retention_days: 90,
+    evaluations: 12,
+    last_evaluated_at: "2026-12-20T10:11:03Z",
+    fresh_slices: 2,
+    total_slices: 2,
+    open_opportunities: 1,
+    active_opportunities: 1,
+    detected_total: 3,
+    ended_total: 2,
+    pending_writes: 0,
+    last_flush_at: "2026-12-20T10:11:03Z",
+    last_flush_failed: false,
+    disclaimer: "Indicative analysis of public advertisements, not financial advice.",
+    ...overrides,
+  };
+  return { data, meta: meta(data.data_mode) };
+}
+
+/** A hand-checked same-rail cycle: 100 USDT bought at 4,313 and sold at 4,342. */
+export function opportunity(overrides: Partial<OpportunityView> = {}): OpportunityView {
+  const score = { score: "0.9840", grade: "A" as const, incomplete: false, low_history: false };
+  return {
+    id: "6f1c2a8e-4b1d-4c55-9a0e-6d2f1b3c4d5e",
+    state: "ACTIVE",
+    freshness: { state: "LIVE", observed_at: "2026-12-20T10:11:02Z", max_age_seconds: 180 },
+    detected_at: "2026-12-20T10:10:02Z",
+    activated_at: "2026-12-20T10:11:03Z",
+    last_evaluated_at: "2026-12-20T10:11:03Z",
+    ended_at: null,
+    end_reason: null,
+    evaluations: 2,
+    kind: "SAME_RAIL",
+    profitability: "NET_PROFITABLE",
+    provider_id: "binance",
+    data_mode: "LIVE",
+    pair: { asset: "USDT", fiat: "UGX" },
+    buy: {
+      direction: "USER_BUYS_ASSET",
+      payment_method_id: "MTNMobileMoney",
+      observed_at: "2026-12-20T10:11:02Z",
+      advertisement: advertisement(1, "4313.00"),
+      counterparty: score,
+    },
+    sell: {
+      direction: "USER_SELLS_ASSET",
+      payment_method_id: "MTNMobileMoney",
+      observed_at: "2026-12-20T10:11:02Z",
+      advertisement: { ...advertisement(1, "4342.00"), advertisement_id: "AD-SELL-1" },
+      counterparty: score,
+    },
+    quantity: "100.00",
+    fiat_paid: "431300.00",
+    fiat_received: "434200.00",
+    gross_profit: "2900.00",
+    gross_spread_ratio: "0.0067238580",
+    costs: [
+      { code: "P2P_BUY_FEE", description: "Binance P2P fee on the buy order", rail: null, amount: "0.00" },
+      { code: "P2P_SELL_FEE", description: "Binance P2P fee on the sell order", rail: null, amount: "0.00" },
+      { code: "RAIL_SEND_FEE", description: "Send fee on MTNMobileMoney", rail: "MTNMobileMoney", amount: "1500.00" },
+      {
+        code: "RAIL_RECEIVE_FEE",
+        description: "Receive fee on MTNMobileMoney",
+        rail: "MTNMobileMoney",
+        amount: "500.00",
+      },
+    ],
+    total_costs: "2000.00",
+    net_profit: "900.00",
+    net_return_ratio: "0.0020794824",
+    capital_required: "432800.00",
+    unknown_costs: [],
+    limits_verified: false,
+    size_bound_by: ["BUY_AD_LIMIT"],
+    worst_case_minutes: 45,
+    warnings: ["LIMIT_UNIT_UNVERIFIED"],
+    cost_profile_version: "2026-12-test",
+    disclaimer: "Indicative analysis of public advertisements, not financial advice.",
+    ...overrides,
+  };
+}
+
+export function opportunities(...items: OpportunityView[]): ApiEnvelope<OpportunityView[]> {
+  return { data: items, meta: meta(items[0]?.data_mode ?? "LIVE") };
+}
+
+export function merchantSummary(overrides: Partial<MerchantSummaryView> = {}): MerchantSummaryView {
+  return {
+    advertiser_key: "0123456789abcdef0123456789abcdef",
+    is_merchant: true,
+    month_order_count: 698,
+    month_completion_ratio: "0.978",
+    positive_feedback_ratio: "0.99782844",
+    score: { score: "0.9883", grade: "A", incomplete: false, low_history: false },
+    listings: 2,
+    directions: ["USER_BUYS_ASSET", "USER_SELLS_ASSET"],
+    payment_method_ids: ["MTNMobileMoney"],
+    ...overrides,
+  };
+}
+
+export function merchantDetail(overrides: Partial<MerchantDetailView> = {}): ApiEnvelope<MerchantDetailView> {
+  const data: MerchantDetailView = {
+    advertiser_key: "0123456789abcdef0123456789abcdef",
+    is_merchant: true,
+    month_order_count: 698,
+    month_completion_ratio: "0.978",
+    positive_feedback_ratio: "0.99782844",
+    score: { score: "0.9883", grade: "A", incomplete: false, low_history: false },
+    ad_observations: 140,
+    snapshots: 70,
+    days_observed: 3,
+    first_seen_at: "2026-12-18T08:00:00Z",
+    last_seen_at: "2026-12-20T10:11:02Z",
+    directions: ["USER_BUYS_ASSET", "USER_SELLS_ASSET"],
+    payment_method_ids: ["MTNMobileMoney"],
+    history_window_days: 7,
+    ...overrides,
+  };
+  return { data, meta: meta("LIVE") };
 }

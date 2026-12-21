@@ -1,0 +1,349 @@
+"""Opportunity engine service (Phase 03, docs/decisions/0010).
+
+Runs after every ingestion cycle, on the newest snapshots ingestion keeps in memory. It never
+calls a provider: evaluation uses data that is already collected and freshness-checked.
+
+* Only **fresh** slices (LIVE, or MOCK in simulation) feed the engine; stale data cannot create
+  or sustain an opportunity.
+* Every qualifying cycle is tracked through its lifecycle (domain/opportunity_lifecycle.py).
+* Changes are persisted in batches on the ingestion flush schedule, so the engine adds no extra
+  database wake-ups. Opportunities left open by a previous process are closed at start-up.
+* Ended opportunities are purged after ``OPPORTUNITY_RETENTION_DAYS``, at most hourly.
+
+The service is read-only towards every provider and has no way to place an order.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Final
+
+from anyio import to_thread
+
+from app.core.config import Settings
+from app.domain.costs import CostProfile
+from app.domain.ingestion import SnapshotStatus
+from app.domain.market import TradeDirection, TradingPair
+from app.domain.opportunity import (
+    Leg,
+    Thresholds,
+    find_opportunities,
+    make_leg,
+    rank,
+)
+from app.domain.opportunity_lifecycle import (
+    EndReason,
+    LifecycleResult,
+    MarketView,
+    OpportunityState,
+    TrackedOpportunity,
+    advance,
+)
+from app.domain.provider import FreshnessState
+from app.services.ingestion.service import IngestionService
+from app.services.opportunities.repository import OpportunityRepository
+
+logger = logging.getLogger("app.opportunities")
+
+#: Retention runs at most this often (seconds), after a successful flush.
+RETENTION_INTERVAL_SECONDS: Final = 3600
+#: Pending writes kept while the database is unreachable; beyond this the oldest are dropped.
+MAX_PENDING_WRITES: Final = 2000
+_FRESH: Final = frozenset({FreshnessState.LIVE, FreshnessState.MOCK})
+
+Clock = Callable[[], datetime]
+
+
+@dataclass(frozen=True, slots=True)
+class OpportunityConfig:
+    enabled: bool
+    thresholds: Thresholds
+    max_per_rail_pair: int
+    retention_days: int
+    flush_interval_seconds: int
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> OpportunityConfig:
+        return cls(
+            enabled=settings.ingestion_enabled,
+            thresholds=Thresholds(
+                min_net_profit=settings.opportunity_min_net_profit,
+                min_net_return_ratio=settings.opportunity_min_net_return_ratio,
+                min_counterparty_score=settings.opportunity_min_counterparty_score,
+            ),
+            max_per_rail_pair=settings.opportunity_max_per_rail_pair,
+            retention_days=settings.opportunity_retention_days,
+            flush_interval_seconds=settings.ingestion_flush_interval_seconds,
+        )
+
+
+@dataclass(slots=True)
+class OpportunityEngineState:
+    evaluations: int = 0
+    last_evaluated_at: datetime | None = None
+    fresh_slices: int = 0
+    total_slices: int = 0
+    detected_total: int = 0
+    ended_total: int = 0
+    last_flush_at: datetime | None = None
+    last_flush_failed: bool = False
+    dropped_writes: int = 0
+    last_retention_at: datetime | None = None
+    last_purged: int = 0
+    restarted_closed: int = 0
+    open: dict[str, TrackedOpportunity] = field(default_factory=dict)
+
+
+class OpportunityService:
+    def __init__(
+        self,
+        *,
+        config: OpportunityConfig,
+        ingestion: IngestionService,
+        repository: OpportunityRepository | None,
+        profile: CostProfile | None,
+        clock: Clock | None = None,
+        new_id: Callable[[], str] | None = None,
+    ) -> None:
+        self.config = config
+        self.profile = profile
+        self._ingestion = ingestion
+        self._repository = repository
+        self._clock = clock or (lambda: datetime.now(UTC))
+        self._new_id = new_id or (lambda: str(uuid.uuid4()))
+        #: Latest unwritten version of each changed opportunity, by public id.
+        self._pending: dict[str, TrackedOpportunity] = {}
+        self.state = OpportunityEngineState()
+
+    # --- lifecycle ---------------------------------------------------------------------
+    async def start(self) -> None:
+        """Close opportunities a previous process left open and record the cost profile."""
+
+        if not self.config.enabled:
+            return
+        repository = self._repository
+        if repository is None:
+            return
+        now = self._clock()
+        try:
+            closed = await to_thread.run_sync(
+                repository.close_open, now, EndReason.ENGINE_RESTARTED
+            )
+            self.state.restarted_closed = closed
+            if self.profile is not None:
+                await to_thread.run_sync(repository.record_cost_profile, self.profile, now)
+        except Exception as exc:
+            logger.error(
+                "opportunity storage start-up failed", extra={"error_class": type(exc).__name__}
+            )
+        logger.info(
+            "opportunity engine started",
+            extra={
+                "cost_profile": self.profile.version if self.profile else None,
+                "closed_from_previous_run": self.state.restarted_closed,
+            },
+        )
+
+    async def stop(self) -> None:
+        if self._pending:
+            await self.flush(force=True)
+
+    async def on_cycle(self) -> None:
+        """Ingestion cycle listener: evaluate, then persist if due."""
+
+        self.evaluate()
+        await self.flush()
+
+    # --- evaluation --------------------------------------------------------------------
+    def _market(
+        self,
+    ) -> tuple[dict[TradingPair, dict[TradeDirection, dict[str, list[Leg]]]], MarketView, int]:
+        slices: dict[TradingPair, dict[TradeDirection, dict[str, list[Leg]]]] = defaultdict(
+            lambda: defaultdict(dict)
+        )
+        fresh_slices: set[tuple[TradeDirection, str]] = set()
+        listed: set[tuple[TradeDirection, str, str]] = set()
+        fresh_count = 0
+        for query_state in self._ingestion.latest():
+            record = query_state.last_ok
+            if record is None or record.status is not SnapshotStatus.OK:
+                continue
+            if self._ingestion.freshness(record).state not in _FRESH:
+                continue
+            fresh_count += 1
+            query = record.query
+            fresh_slices.add((query.direction, query.payment_method_id))
+            legs = []
+            for ad in record.advertisements:
+                listed.add((query.direction, query.payment_method_id, ad.advertisement_id))
+                legs.append(
+                    make_leg(query.direction, query.payment_method_id, record.observed_at, ad)
+                )
+            slices[query.pair][query.direction][query.payment_method_id] = legs
+        view = MarketView(fresh_slices=frozenset(fresh_slices), listed_ads=frozenset(listed))
+        return slices, view, fresh_count
+
+    def evaluate(self) -> LifecycleResult:
+        """One evaluation round on the newest fresh snapshots."""
+
+        now = self._clock()
+        slices, view, fresh_count = self._market()
+        provider_id = self._ingestion.provider_id
+        data_mode = self._ingestion.data_mode
+        qualifying = {}
+        for pair, by_direction in slices.items():
+            qualifying.update(
+                find_opportunities(
+                    by_direction.get(TradeDirection.USER_BUYS_ASSET, {}),
+                    by_direction.get(TradeDirection.USER_SELLS_ASSET, {}),
+                    pair=pair,
+                    provider_id=provider_id,
+                    data_mode=data_mode,
+                    profile=self.profile,
+                    thresholds=self.config.thresholds,
+                )
+            )
+        result = advance(
+            self.state.open,
+            qualifying,
+            view,
+            now=now,
+            max_per_rail_pair=self.config.max_per_rail_pair,
+            new_id=self._new_id,
+        )
+        state = self.state
+        state.open = result.open
+        state.evaluations += 1
+        state.last_evaluated_at = now
+        state.fresh_slices = fresh_count
+        state.total_slices = len(self._ingestion.queries)
+        detected = sum(1 for t in result.changed if t.state is OpportunityState.DETECTED)
+        ended = sum(1 for t in result.changed if not t.state.is_open)
+        state.detected_total += detected
+        state.ended_total += ended
+        for item in result.changed:
+            self._pending[item.id] = item
+        self._trim_pending()
+        if detected or ended:
+            logger.info(
+                "opportunities updated",
+                extra={
+                    "detected": detected,
+                    "ended": ended,
+                    "open": len(result.open),
+                    "qualifying": len(qualifying),
+                    "fresh_slices": fresh_count,
+                },
+            )
+        return result
+
+    def _trim_pending(self) -> None:
+        overflow = len(self._pending) - MAX_PENDING_WRITES
+        if overflow > 0:
+            for key in list(self._pending)[:overflow]:
+                del self._pending[key]
+            self.state.dropped_writes += overflow
+            logger.error(
+                "opportunity write buffer full; oldest changes dropped", extra={"dropped": overflow}
+            )
+
+    # --- read model --------------------------------------------------------------------
+    @property
+    def ingestion(self) -> IngestionService:
+        return self._ingestion
+
+    def is_fresh(self, item: TrackedOpportunity) -> bool:
+        """Re-check, at read time, that both legs still come from fresh slices."""
+
+        legs = (item.evaluation.buy, item.evaluation.sell)
+        current = {
+            (q.query.direction, q.query.payment_method_id): q.last_ok
+            for q in self._ingestion.latest()
+        }
+        for leg in legs:
+            record = current.get((leg.direction, leg.payment_method_id))
+            if self._ingestion.freshness(record).state not in _FRESH:
+                return False
+        return True
+
+    def active(self) -> list[TrackedOpportunity]:
+        """Open opportunities whose data is still fresh, best first."""
+
+        fresh = [t for t in self.state.open.values() if self.is_fresh(t)]
+        order = {e.key: i for i, e in enumerate(rank(t.evaluation for t in fresh))}
+        return sorted(fresh, key=lambda t: order[t.key])
+
+    def find(self, public_id: str) -> TrackedOpportunity | None:
+        return next((t for t in self.state.open.values() if t.id == public_id), None)
+
+    @property
+    def pending_writes(self) -> int:
+        return len(self._pending)
+
+    # --- storage -----------------------------------------------------------------------
+    def _flush_due(self, now: datetime) -> bool:
+        if self.config.flush_interval_seconds == 0 or self.state.last_flush_at is None:
+            return True
+        elapsed = (now - self.state.last_flush_at).total_seconds()
+        return elapsed >= self.config.flush_interval_seconds
+
+    async def flush(self, *, force: bool = False) -> int:
+        repository = self._repository
+        now = self._clock()
+        if repository is None or not self._pending or not (force or self._flush_due(now)):
+            return 0
+        batch = dict(self._pending)
+        try:
+            written = await to_thread.run_sync(repository.upsert, list(batch.values()))
+        except Exception as exc:
+            self.state.last_flush_failed = True
+            logger.error(
+                "opportunity flush failed; keeping changes buffered",
+                extra={"pending": len(self._pending), "error_class": type(exc).__name__},
+            )
+            return 0
+        for key, item in batch.items():
+            if self._pending.get(key) is item:
+                del self._pending[key]
+        self.state.last_flush_at = now
+        self.state.last_flush_failed = False
+        await self._purge_if_due(now)
+        return written
+
+    async def _purge_if_due(self, now: datetime) -> None:
+        repository = self._repository
+        last = self.state.last_retention_at
+        if repository is None or (
+            last is not None and (now - last).total_seconds() < RETENTION_INTERVAL_SECONDS
+        ):
+            return
+        cutoff = now - timedelta(days=self.config.retention_days)
+        try:
+            purged = await to_thread.run_sync(repository.purge, cutoff)
+        except Exception as exc:
+            logger.error("opportunity retention failed", extra={"error_class": type(exc).__name__})
+            return
+        self.state.last_retention_at = now
+        self.state.last_purged = purged
+
+
+def build_opportunity_service(
+    settings: Settings,
+    ingestion: IngestionService,
+    repository: OpportunityRepository | None,
+    profile: CostProfile | None,
+) -> OpportunityService:
+    service = OpportunityService(
+        config=OpportunityConfig.from_settings(settings),
+        ingestion=ingestion,
+        repository=repository,
+        profile=profile,
+    )
+    if service.config.enabled:
+        ingestion.add_cycle_listener(service.on_cycle)
+    return service

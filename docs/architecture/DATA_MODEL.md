@@ -1,6 +1,6 @@
 # Data Model
 
-Migrations: `services/api/migrations/versions/0001_initial_foundation.py` (Phase 01) and `0002_market_data_ingestion.py` (Phase 02). Both are reversible.
+Migrations: `services/api/migrations/versions/0001_initial_foundation.py` (Phase 01), `0002_market_data_ingestion.py` (Phase 02) and `0003_opportunity_engine.py` (Phase 03). All are reversible.
 ORM: `services/api/app/database/models.py`. Parity between them is enforced by `alembic check` in CI.
 
 All timestamps are `timestamptz`, written in UTC. Display converts to Africa/Kampala (EAT, UTC+3).
@@ -111,6 +111,58 @@ Partial unique index `uq_provider_alerts_open (provider_id, alert_type) WHERE re
 ### Retention job
 Runs inside the ingestion service at most hourly, right after a successful snapshot flush, deleting in batches of 5,000 rows per transaction. Measured footprint and the steady-state estimate (≈ 0.4 GB) are in ADR 0008.
 
+## Tables: Phase 03 (opportunity engine)
+
+Design: [ADR 0009](../decisions/0009-operator-cost-profiles.md) (cost profiles), [ADR 0010](../decisions/0010-opportunity-definition-lifecycle.md) (opportunities), [ADR 0011](../decisions/0011-merchant-reliability-score.md) (merchant score). Formulas: [FINANCIAL_PRECISION.md §8](FINANCIAL_PRECISION.md#8-opportunity-evaluation-phase-03).
+
+### `cost_profiles`
+Every distinct cost-profile file the engine has loaded. Inserted at start-up (`ON CONFLICT DO NOTHING`), never updated.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` PK (identity) | |
+| `version` | `varchar(64)` | operator-chosen label from the file |
+| `content_sha256` | `varchar(64)` unique | SHA-256 of the exact file bytes (CHECK lowercase hex). Two files with the same `version` but different content are distinct rows. |
+| `source` | `varchar(500)` | where the tariffs come from (operator text) |
+| `as_of` | `date` | date the tariffs were checked |
+| `first_loaded_at` | `timestamptz` | |
+
+The tariffs themselves are not copied into the database: the file is the source of record and each opportunity stores the hash of the file it was computed with. Retention: kept.
+
+### `opportunities`
+One row per detected opportunity, upserted (`ON CONFLICT (public_id)`) only when its state or a money-relevant value changes, on the ingestion flush schedule.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` PK (identity) | internal |
+| `public_id` | `uuid` unique | the id used by the API |
+| `opportunity_key` | `varchar(300)` | `provider|buy rail|buy ad|sell rail|sell ad`: the cycle's identity while it is open |
+| `provider_id` | `varchar(32)` FK → `data_providers.id` | `ON DELETE RESTRICT` |
+| `data_mode` | `varchar(8)` | `LIVE` / `MOCK` (CHECK) |
+| `asset_code`, `fiat_code` | `varchar(10)`, `varchar(3)` | |
+| `kind` | `varchar(16)` | `SAME_RAIL` / `CROSS_RAIL` |
+| `state` | `varchar(16)` | `DETECTED`, `ACTIVE`, `EXPIRED`, `INVALIDATED` |
+| `profitability` | `varchar(16)` | `NET_PROFITABLE` / `GROSS_ONLY`. CHECK: `NET_PROFITABLE` ⇔ `net_profit IS NOT NULL` |
+| `buy_payment_method_id`, `sell_payment_method_id` | `varchar(64)` | rails |
+| `buy_advertisement_id`, `sell_advertisement_id` | `varchar(64)` | provider ad numbers |
+| `buy_price`, `sell_price` | `NUMERIC(38,18)` | CHECK `buy_price > 0 AND sell_price > buy_price` |
+| `quantity` | `NUMERIC(38,18)` | asset, CHECK > 0 |
+| `fiat_paid`, `fiat_received`, `gross_profit`, `capital_required` | `NUMERIC(38,8)` | CHECK `gross_profit > 0` |
+| `gross_spread_ratio` | `NUMERIC(20,10)` | |
+| `total_costs`, `net_profit` | `NUMERIC(38,8)` null | null while any cost is unknown |
+| `net_return_ratio` | `NUMERIC(20,10)` null | |
+| `limits_verified` | `boolean` | false while the Binance limit unit is unverified |
+| `cost_profile_version`, `cost_profile_sha256` | `varchar(64)` null | the profile used; null when none is configured |
+| `detected_at`, `activated_at`, `last_evaluated_at`, `ended_at` | `timestamptz` | CHECK open ⇔ `ended_at IS NULL`, `ended_at >= detected_at` |
+| `end_reason` | `varchar(32)` null | `DATA_STALE`, `AD_GONE`, `NO_LONGER_QUALIFIES`, `ENGINE_RESTARTED`; CHECK set ⇔ ended |
+| `details` | `jsonb` | the full evaluation: both legs (ad as observed, observation times, counterparty scores), cost lines, size bounds, warnings and the evaluation count. Decimals are JSON **strings**. |
+
+Indexes: `ix_opportunities_state`, `ix_opportunities_detected_at`. **Retention: ended opportunities 90 days** (`OPPORTUNITY_RETENTION_DAYS`, purged hourly in batches by the engine). Open rows are never purged.
+
+Why no foreign key to `advertisement_snapshots`: ad-level rows are purged after 7 days, opportunities are kept 90. The `details` document holds the exact ad values the evaluation used, which together with the cost-profile hash is enough to recompute every number.
+
+Merchant scores are **not** stored: they are a pure function of the statistics already in `advertisement_snapshots` and are computed on read (ADR 0011).
+
 ## Financial column types
 
 `app/database/types.py`. Floating-point column types are never used for money.
@@ -124,7 +176,7 @@ Runs inside the ingestion service at most hourly, right after a successful snaps
 
 ## Deliberately not modelled yet
 
-Opportunities and merchant scores (Phase 03), ledgers, accounts and portfolios (Phase 07), users and subscriptions (Phase 10). Each arrives with its own migration when its phase starts.
+Stored merchant scores (computed on read, ADR 0011), ledgers, accounts and portfolios (Phase 07), users and subscriptions (Phase 10). Each arrives with its own migration when its phase starts.
 
 ## Environments and isolation
 
@@ -133,4 +185,4 @@ Opportunities and merchant scores (Phase 03), ledgers, accounts and portfolios (
 | Local development | Docker `db` service → `wilsoft_quant` |
 | Automated tests | `wilsoft_quant_test` (created by `infra/postgres/init`). Tests refuse any database whose name does not end in `_test`. |
 | CI | Throwaway Postgres service container `wilsoft_quant_test` |
-| Neon (production branch) | Project `billowing-wind-85950469`, branch `production`, provisioned 2026-12-20. Pooled URL → `DATABASE_URL`, direct URL → `DIRECT_DATABASE_URL` (migrations). Migrated to `0002_market_data_ingestion` on 2026-12-20 (`alembic check`: no drift). |
+| Neon (production branch) | Project `billowing-wind-85950469`, branch `production`, provisioned 2026-12-20. Pooled URL → `DATABASE_URL`, direct URL → `DIRECT_DATABASE_URL` (migrations). Migrated to `0003_opportunity_engine` on 2026-12-21 (`alembic check`: no drift). |

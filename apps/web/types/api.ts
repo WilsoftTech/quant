@@ -245,3 +245,158 @@ export interface LatestSnapshot {
   last_attempt_status: SnapshotStatus | null;
   last_error_code: string | null;
 }
+
+// --- Phase 03: arbitrage and profitability engine ------------------------------------------
+// Decimal values are strings (never parsed through a binary float).
+
+export type OpportunityState = "DETECTED" | "ACTIVE" | "EXPIRED" | "INVALIDATED";
+export type OpportunityKind = "SAME_RAIL" | "CROSS_RAIL";
+export type Profitability = "NET_PROFITABLE" | "GROSS_ONLY" | "NOT_PROFITABLE";
+export type EndReason = "DATA_STALE" | "AD_GONE" | "NO_LONGER_QUALIFIES" | "ENGINE_RESTARTED";
+export type MerchantGrade = "A" | "B" | "C" | "D";
+export type SizeBound =
+  | "BUY_AD_QUANTITY"
+  | "SELL_AD_QUANTITY"
+  | "BUY_AD_LIMIT"
+  | "SELL_AD_LIMIT"
+  | "SEND_RAIL_LIMIT"
+  | "RECEIVE_RAIL_LIMIT"
+  | "CAPITAL_CEILING";
+export type CostCode =
+  | "P2P_BUY_FEE"
+  | "P2P_SELL_FEE"
+  | "RAIL_SEND_FEE"
+  | "RAIL_RECEIVE_FEE"
+  | "RAIL_TRANSFER_FEE";
+export type EvaluationWarning =
+  | "LIMIT_UNIT_UNVERIFIED"
+  | "NO_CAPITAL_CEILING"
+  | "SEND_RAIL_LIMIT_UNKNOWN"
+  | "RECEIVE_RAIL_LIMIT_UNKNOWN"
+  | "LOW_HISTORY_COUNTERPARTY"
+  | "TIME_UNKNOWN";
+
+export interface MerchantScore {
+  score: string;
+  grade: MerchantGrade;
+  incomplete: boolean;
+  low_history: boolean;
+}
+
+export interface LegView {
+  direction: TradeDirection;
+  payment_method_id: string;
+  observed_at: string;
+  advertisement: AdvertisementView;
+  counterparty: MerchantScore;
+}
+
+export interface CostLine {
+  code: CostCode;
+  description: string;
+  rail: string | null;
+  /** Fiat, rounded up. Null means UNKNOWN. */
+  amount: string | null;
+}
+
+export interface OpportunityView {
+  id: string;
+  state: OpportunityState;
+  freshness: DataFreshness;
+  detected_at: string;
+  activated_at: string | null;
+  last_evaluated_at: string;
+  ended_at: string | null;
+  end_reason: EndReason | null;
+  evaluations: number;
+  kind: OpportunityKind;
+  profitability: Profitability;
+  provider_id: string;
+  data_mode: DataMode;
+  pair: TradingPair;
+  buy: LegView;
+  sell: LegView;
+  quantity: string;
+  fiat_paid: string;
+  fiat_received: string;
+  gross_profit: string;
+  gross_spread_ratio: string;
+  costs: CostLine[];
+  total_costs: string | null;
+  net_profit: string | null;
+  net_return_ratio: string | null;
+  capital_required: string;
+  unknown_costs: string[];
+  limits_verified: boolean;
+  size_bound_by: SizeBound[];
+  worst_case_minutes: number | null;
+  warnings: EvaluationWarning[];
+  cost_profile_version: string | null;
+  disclaimer: string;
+}
+
+export interface Thresholds {
+  min_net_profit: string;
+  min_net_return_ratio: string;
+  min_counterparty_score: string;
+}
+
+export interface CostProfileSummary {
+  version: string;
+  source: string;
+  as_of: string;
+  content_sha256: string | null;
+  capital_ceiling: string | null;
+  unknown_items: string[];
+}
+
+export interface OpportunityEngineStatus {
+  enabled: boolean;
+  provider_id: string;
+  data_mode: DataMode;
+  cost_profile: CostProfileSummary | null;
+  thresholds: Thresholds;
+  max_per_rail_pair: number;
+  retention_days: number;
+  evaluations: number;
+  last_evaluated_at: string | null;
+  fresh_slices: number;
+  total_slices: number;
+  open_opportunities: number;
+  active_opportunities: number;
+  detected_total: number;
+  ended_total: number;
+  pending_writes: number;
+  last_flush_at: string | null;
+  last_flush_failed: boolean;
+  disclaimer: string;
+}
+
+export interface MerchantSummaryView {
+  advertiser_key: string;
+  is_merchant: boolean;
+  month_order_count: number | null;
+  month_completion_ratio: string | null;
+  positive_feedback_ratio: string | null;
+  score: MerchantScore;
+  listings: number;
+  directions: TradeDirection[];
+  payment_method_ids: string[];
+}
+
+export interface MerchantDetailView {
+  advertiser_key: string;
+  is_merchant: boolean;
+  month_order_count: number | null;
+  month_completion_ratio: string | null;
+  positive_feedback_ratio: string | null;
+  score: MerchantScore;
+  ad_observations: number;
+  snapshots: number;
+  days_observed: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  directions: TradeDirection[];
+  payment_method_ids: string[];
+  history_window_days: number;
+}
