@@ -26,7 +26,7 @@ Each phase starts only with explicit approval, ends with a report in `docs/phase
 | Freshness / staleness | **100 %** | Per-slice freshness on `/markets/snapshots/latest`, `DATA_STALE` alert, UI badges. |
 | Retention | **100 %** | Hourly batched purge: ads 7 d, summaries 90 d, health checks 30 d, resolved alerts 90 d ([ADR 0008](docs/decisions/0008-snapshot-storage-minimization-retention.md)). |
 | Provider health alerts | **100 %** | `PROVIDER_UNAVAILABLE`, `PROVIDER_RATE_LIMITED`, `DATA_STALE`; persisted on transitions; `/api/v1/alerts`; shown on the Markets page. |
-| Neon provisioning | **100 %** | Project provisioned and connected; migrated to `0003` (2026-12-21, no drift). |
+| Neon provisioning | **100 %** | Project provisioned and connected; migrated to `0004` (2026-12-21, no drift). |
 
 ## Phase 03 deliverables
 
@@ -43,7 +43,7 @@ Each phase starts only with explicit approval, ends with a report in `docs/phase
 
 ## Cross-phase prerequisites
 * **Before Phase 02:** provision Neon (pooled and direct URLs); confirm the public Binance endpoints are reachable from the intended host.
-  * Neon: **done 2026-12-20** (Postgres only). Project `billowing-wind-85950469`, branch `production`; migrations `0001_initial_foundation` and `0002_market_data_ingestion` applied, then `0003_opportunity_engine` on 2026-12-21; `/ready` reports the database `ok`. Neon Auth, AI Gateway, Functions and Realtime are not used (ADR 0006, phase plan).
+  * Neon: **done 2026-12-20** (Postgres only). Project `billowing-wind-85950469`, branch `production`; migrations `0001_initial_foundation` and `0002_market_data_ingestion` applied, then `0003_opportunity_engine` and `0004_verified_tariffs` on 2026-12-21; `/ready` reports the database `ok`. Neon Auth, AI Gateway, Functions and Realtime are not used (ADR 0006, phase plan).
 * **Before Phase 02 stores history / before Phase 10:** resolve the Binance data-usage and redistribution terms.
   * Phase 02: still open. Interim mitigation in ADR 0008 (pseudonyms, 7/90-day retention, no redistribution). Must be resolved before Phase 10.
 * **Before Phase 07:** read-only, IP-restricted Binance API key.

@@ -69,6 +69,7 @@ The current withdrawal-tax law was **not** confirmed: the 2025 Excise Duty amend
 | `pytest`, without database | **301 passed** |
 | `pytest -m database`, throwaway local PostgreSQL 17 databases | **38 passed** (12 + 6 + 20), including migration round trip and model parity |
 | `pnpm typecheck`, `lint`, `test`, `build` | Pass, clean, **62 passed**, 14 pages built |
+| `alembic upgrade head`, `current`, `check` on Neon `production` (operator approval) | `0003` → `0004_verified_tariffs (head)`, no drift. No opportunities were stored, so no net figure was cleared. |
 | `docker compose config -q` | Valid |
 | Headless Chrome, real tariffs, mock market data | Desktop and 390 px render; no console errors |
 
@@ -78,7 +79,6 @@ One database test failed once in the final run. It read the history before the e
 * `pytest -m live` (5 tests) and the dependency audits were not run. No dependency changed.
 * A blocked or passed opportunity was not seen in a browser, because the mock market has no positive spread. Component and API tests cover both.
 * The Docker images were not rebuilt.
-* Migration `0004` has **not** been applied to Neon.
 
 ### Required test coverage
 
@@ -101,7 +101,7 @@ The shortest path to a first net figure is **buy with MTN, sell to MTN, keep the
 
 Other routes also need the full Airtel tariff guide, a named bank with its tariff, and confirmation of the withdrawal tax from the Uganda Revenue Authority (including the band above 4,000,000).
 
-To deploy: apply migration `0004` **before** starting this version with ingestion on, then import the tariffs.
+Migration `0004` is applied to Neon (2026-12-21). The tariffs are **not** imported there yet: run `scripts.cost_profiles import` for each file. Any other database needs the migration before this version runs with ingestion on.
 
 ## 7. Known limitations
 * A verification proves which text was approved, not that the judgement was right. The reviewer name is not authenticated.

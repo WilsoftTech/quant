@@ -18,7 +18,7 @@
 | Opportunity engine | Same-rail and cross-rail buy-then-sell cycles after every ingestion cycle: sizing within every known bound, conservative rounding, thresholds, lifecycle `DETECTED → ACTIVE → EXPIRED / INVALIDATED`, merchant reliability score ([ADR 0010](docs/decisions/0010-opportunity-definition-lifecycle.md), [0011](docs/decisions/0011-merchant-reliability-score.md)) |
 | Costs | Versioned tariffs with source evidence and review history; explicit settlement routes; one profitability gate that withholds net profit unless every charge is verified, in force and applicable ([ADR 0012](docs/decisions/0012-verified-tariffs-and-profitability-gate.md)) |
 | Financial core | Decimal-only money, quantity and rate types; documented rounding policy |
-| Database | SQLAlchemy 2 + Alembic (`0004`); Neon provisioned (Postgres only, still at `0003`); local Postgres via Docker |
+| Database | SQLAlchemy 2 + Alembic (`0004`); Neon provisioned (Postgres only, at `0004`); local Postgres via Docker |
 | Frontend | Next.js terminal shell: overview, markets (ingestion status, alerts, live ad feed per payment method), opportunities (projected net or the reasons it is withheld), merchants (scores, stored history), settings with cost profiles and cost simulator; planned sections clearly marked |
 | Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0012, phase plans and reports |
 
