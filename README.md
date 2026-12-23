@@ -2,16 +2,16 @@
 
 **Market Intelligence. Precision Trading.** A P2P cryptocurrency market-intelligence platform by Wilsoft Labs, starting with **USDT/UGX** on Binance P2P (MTN MoMo, Airtel Money, bank transfer).
 
-> **Status: Phase 03A (verified cost profiles) implemented**. No net profit is shown until you have verified every charge on a route. The system is **read-only**: it analyses opportunities but cannot place trades, move funds or release escrow. Opportunities are indicative, not financial advice. There is **no authentication yet**, so run it only on localhost or a protected private network. See [ROADMAP.md](ROADMAP.md).
+> **Status: Phase 04 (dashboard) implemented**, on top of Phase 03A (verified cost profiles). No net profit is shown until you have verified every charge on a route. The system is **read-only**: it analyses opportunities but cannot place trades, move funds or release escrow. Opportunities are indicative, not financial advice. There is **no authentication yet**, so run it only on localhost or a protected private network. See [ROADMAP.md](ROADMAP.md).
 
 ## Contents
 [Overview](#overview) · [Architecture](#architecture) · [Prerequisites](#prerequisites) · [Installation](#installation) · [Environment](#environment-setup) · [Local development](#local-development) · [Docker](#docker) · [Testing](#testing) · [API](#api) · [Limitations](#current-limitations) · [Troubleshooting](#troubleshooting)
 
 ## Overview
 
-| Area | State after Phase 03A |
+| Area | State after Phase 04 |
 |---|---|
-| Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history, alerts, opportunities, cost profiles and cost simulation, merchants |
+| Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history and bucketed aggregates (SQL, NUMERIC), analytics summary, alerts, opportunities, cost profiles and cost simulation, merchants; gzip for large responses |
 | Market data | Mock provider (explicit opt-in, labelled *simulation*) and Binance P2P provider (public endpoints verified live 2026-12-20) |
 | Ingestion | In-process scheduler (off by default): polls every payment method in both directions, spaced requests, jittered exponential backoff, freshness/staleness, provider alerts, hourly retention ([ADR 0007](docs/decisions/0007-in-process-ingestion-scheduler.md)) |
 | Storage | NUMERIC snapshot summaries (90 days) and ad-level rows (7 days); advertiser nicknames replaced by an HMAC pseudonym ([ADR 0008](docs/decisions/0008-snapshot-storage-minimization-retention.md)); opportunities (ended ones 90 days) ; append-only tariffs, reviews and settlement profiles |
@@ -19,8 +19,8 @@
 | Costs | Versioned tariffs with source evidence and review history; explicit settlement routes; one profitability gate that withholds net profit unless every charge is verified, in force and applicable ([ADR 0012](docs/decisions/0012-verified-tariffs-and-profitability-gate.md)) |
 | Financial core | Decimal-only money, quantity and rate types; documented rounding policy |
 | Database | SQLAlchemy 2 + Alembic (`0004`); Neon provisioned (Postgres only, at `0004`); local Postgres via Docker |
-| Frontend | Next.js terminal shell: overview, markets (ingestion status, alerts, live ad feed per payment method), opportunities (projected net or the reasons it is withheld), merchants (scores, stored history), settings with cost profiles and cost simulator; planned sections clearly marked |
-| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0012, phase plans and reports |
+| Frontend | Next.js terminal shell: overview; markets (ingestion status, alerts, filterable ad tables with merchant grades, price/spread/liquidity charts from 6 h to 90 d); opportunities (active and recent, detail drawer with cost breakdown, freshness countdown and links to the snapshot and counterparty); merchants (scores, stored history, deep links); analytics (rail comparison, daily and by-hour gross spread, provider uptime); settings with cost profiles and cost simulator. Accessibility audited with axe in a real browser ([ADR 0013](docs/decisions/0013-chart-library-lightweight-charts.md), [0014](docs/decisions/0014-motion-polling-compression.md)) |
+| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0014, phase plans and reports |
 
 ## Architecture
 
@@ -224,6 +224,8 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 | GET | `/api/v1/ingestion/status` | Scheduler state, last cycle, backoff, freshness counts, open alerts, retention |
 | GET | `/api/v1/markets/snapshots/latest` | Newest snapshot per (direction, payment method) with its ads, freshness-labelled. Empty when ingestion is off. |
 | GET | `/api/v1/markets/history?direction=USER_BUYS_ASSET&payment_method=MTNMobileMoney&hours=24` | Stored summaries for one slice (1–72 h). 503 without a database. |
+| GET | `/api/v1/markets/history/aggregate?buy_method=MTNMobileMoney&sell_method=airtelmoney&bucket=5m&hours=72` | Both sides averaged per bucket (`5m` ≤ 72 h, `1h` ≤ 720 h, `1d` ≤ 2160 h) and the gross spread where both have a value. 503 without a database. |
+| GET | `/api/v1/analytics/summary?days=7` | Rail comparison, daily and by-hour gross spread per rail pair, daily provider uptime (1–30 days, EAT). 503 without a database. |
 | GET | `/api/v1/alerts?state=active\|all&limit=50` | Provider and data-quality alerts, newest first. 503 without a database. |
 | GET | `/api/v1/opportunities?state=active\|all&limit=50` | Active opportunities (memory, freshness re-checked) or recent history (database; 503 without one) |
 | GET | `/api/v1/opportunities/{id}` | One opportunity with its full cost breakdown, size bounds and warnings |
@@ -237,7 +239,8 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 Success: `{"data": …, "meta": {"request_id", "generated_at", "data_mode"}}`. Error: `{"error": {"code", "message", "request_id", "details"}}`. Decimals are strings. Every response has an `X-Request-ID`. Interactive docs: http://127.0.0.1:8000/docs (disabled in production).
 
 ## Current limitations
-* Read-only by design. Opportunities are analysis only; no notifications, charts or accounting yet (see the roadmap).
+* Read-only by design. Opportunities are analysis only; no notifications or accounting yet (see the roadmap). Chart and analytics spreads are gross, before any cost.
+* CoinGecko reference prices were deferred from Phase 04 and are not implemented.
 * No net profit is shown until every charge on a route is verified. The shipped tariffs are unverified, and 10 of 17 charges are not published in full by the provider. The Binance limit unit is still undocumented, so every opportunity carries a `LIMIT_UNIT_UNVERIFIED` warning (feasibility report §14).
 * Ingestion runs in the API process: one instance only (ADR 0007). Ad-level history covers 7 days. The opportunity engine runs only while ingestion is on.
 * No authentication: do not expose publicly.

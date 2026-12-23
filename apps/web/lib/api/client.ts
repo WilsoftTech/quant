@@ -1,11 +1,14 @@
 import { apiOrigin, publicConfig } from "@/lib/config";
 import type {
+  AggregateHistory,
   AlertView,
+  AnalyticsSummary,
   ApiEnvelope,
   ApiErrorBody,
   CostProfileOverview,
   CostSimulationInput,
   CostSimulationView,
+  HistoryBucket,
   IngestionStatus,
   LatestSnapshot,
   MerchantDetailView,
@@ -146,6 +149,21 @@ export function createApiClient(baseUrl: string = publicConfig.apiBaseUrl, fetch
         `/cost-profiles/simulation?${new URLSearchParams({ ...input })}`,
         options,
       ),
+    aggregateHistory: (
+      query: { buyMethod: string; sellMethod: string; bucket: HistoryBucket; hours: number },
+      options?: RequestOptions,
+    ) =>
+      get<ApiEnvelope<AggregateHistory>>(
+        `/markets/history/aggregate?${new URLSearchParams({
+          buy_method: query.buyMethod,
+          sell_method: query.sellMethod,
+          bucket: query.bucket,
+          hours: String(query.hours),
+        })}`,
+        options,
+      ),
+    analyticsSummary: (days: number, options?: RequestOptions) =>
+      get<ApiEnvelope<AnalyticsSummary>>(`/analytics/summary?days=${days}`, options),
     merchants: (options?: RequestOptions) =>
       get<ApiEnvelope<MerchantSummaryView[]>>("/merchants", options),
     merchant: (advertiserKey: string, options?: RequestOptions) =>

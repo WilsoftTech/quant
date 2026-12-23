@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { OpportunitiesView } from "@/features/opportunities/opportunities-view";
@@ -50,11 +50,11 @@ describe("Opportunities board", () => {
     expect(within(card).getByText("0.20 %")).toBeInTheDocument();
     expect(within(card).getByText("Limit unit unverified")).toBeInTheDocument();
 
-    const toggle = within(card).getByRole("button", { name: "Show cost breakdown" });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    const table = within(card).getByRole("table");
+    const open = within(card).getByRole("button", { name: "Open details and cost breakdown" });
+    fireEvent.click(open);
+    const dialog = within(card).getByRole("dialog", { name: CARD.replace("USDT ", "") });
+    expect(dialog).toHaveFocus();
+    const table = within(dialog).getByRole("table");
     expect(within(table).getByText("431,300.00")).toBeInTheDocument();
     expect(within(table).getByText("434,200.00")).toBeInTheDocument();
     expect(within(table).getByText("− 1,500.00")).toBeInTheDocument();
@@ -91,7 +91,7 @@ describe("Opportunities board", () => {
       "href",
       "/settings/cost-profiles",
     );
-    fireEvent.click(within(card).getByRole("button", { name: "Show why net is withheld" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Open details: why net is withheld" }));
     expect(within(card).getByText("Tariff mtn-send is waiting for verification.")).toBeInTheDocument();
   });
 
@@ -101,9 +101,65 @@ describe("Opportunities board", () => {
       "/opportunities?state=active": { body: opportunities(opportunity({ gate: blocked })) },
     });
     const card = await screen.findByRole("article", { name: CARD });
-    fireEvent.click(within(card).getByRole("button", { name: "Show why net is withheld" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Open details: why net is withheld" }));
     expect(within(card).queryByText("900.00")).not.toBeInTheDocument();
     expect(within(card).getAllByText("withheld")).toHaveLength(2);
+  });
+
+  it("shows both legs with links to the underlying snapshot and counterparty, and closes on Escape", async () => {
+    renderBoard({
+      "/opportunities/engine": { body: opportunityEngine() },
+      "/opportunities?state=active": { body: opportunities(opportunity()) },
+    });
+    const card = await screen.findByRole("article", { name: CARD });
+    const open = within(card).getByRole("button", { name: "Open details and cost breakdown" });
+    open.focus();
+    fireEvent.click(open);
+    const dialog = within(card).getByRole("dialog");
+    const buy = within(dialog).getByRole("region", { name: "Buy leg" });
+    expect(within(buy).getByRole("link", { name: "Underlying MTNMobileMoney snapshot" })).toHaveAttribute(
+      "href",
+      "/markets#slice-MTNMobileMoney",
+    );
+    expect(within(buy).getByRole("link", { name: /^Seller [0-9a-f]{8} history$/ }).getAttribute("href")).toMatch(
+      /^\/merchants#[0-9a-f]{32}$/,
+    );
+    expect(within(dialog).getByRole("region", { name: "Sell leg" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(within(card).queryByRole("dialog")).not.toBeInTheDocument());
+    expect(open).toHaveFocus();
+  });
+
+  it("counts down to the end of the freshness window, and says when it has passed", async () => {
+    const recent = new Date(Date.now() - 30_000).toISOString();
+    renderBoard({
+      "/opportunities/engine": { body: opportunityEngine() },
+      "/opportunities?state=active": {
+        body: opportunities(
+          opportunity({ id: "fresh", freshness: { state: "LIVE", observed_at: recent, max_age_seconds: 180 } }),
+          opportunity({ id: "old", freshness: { state: "STALE", observed_at: "2020-01-01T00:00:00Z", max_age_seconds: 180 } }),
+        ),
+      },
+    });
+    expect(await screen.findByText(/^2:(29|30)$/)).toBeInTheDocument();
+    expect(screen.getByText(/past its freshness window/)).toBeInTheDocument();
+  });
+
+  it("switches to stored history on request", async () => {
+    renderBoard({
+      "/opportunities/engine": { body: opportunityEngine() },
+      "/opportunities?state=active": { body: opportunities() },
+      "/opportunities?state=all": {
+        body: opportunities(
+          opportunity({ state: "EXPIRED", ended_at: "2026-12-20T10:20:00Z", end_reason: "DATA_STALE" }),
+        ),
+      },
+    });
+    expect(await screen.findByText("No opportunity right now")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Recent (stored)" }));
+    const card = await screen.findByRole("article", { name: CARD });
+    expect(within(card).getByText(/ended .*\(data stale\)/)).toBeInTheDocument();
+    expect(within(card).queryByText(/freshness window/)).not.toBeInTheDocument();
   });
 
   it("labels simulation data", async () => {

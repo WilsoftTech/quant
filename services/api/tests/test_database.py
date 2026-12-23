@@ -14,12 +14,14 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from app.database.models import AdvertisementSnapshot, MarketSnapshot, ProviderHealthCheck
 from app.database.session import Database, database_name, normalize_database_url
@@ -43,6 +45,7 @@ from app.domain.market import (
     TradeDirection,
     TradingPair,
 )
+from app.domain.market_analytics import SeriesBucket, spread_series
 from app.domain.provider import DataFreshness, DataMode, HealthStatus, ProviderHealth
 from app.services.health_records import make_health_recorder
 from app.services.ingestion.repository import IngestionRepository, RetentionPolicy
@@ -343,6 +346,93 @@ def test_failed_snapshots_are_stored_and_history_is_ordered(
     assert other == []
 
 
+def _summary_row(
+    session: Session,
+    direction: str,
+    minutes: int,
+    price: str | None,
+    method: str = "MTNMobileMoney",
+) -> None:
+    session.execute(
+        text(
+            "INSERT INTO market_snapshots (provider_id, asset_code, fiat_code, direction, "
+            "payment_method_id, data_mode, status, error_code, observed_at, best_price, "
+            "total_available_quantity) VALUES ('binance', 'USDT', 'UGX', :direction, :method, "
+            "'LIVE', :status, :error, :at, :price, :liquidity)"
+        ),
+        {
+            "direction": direction,
+            "method": method,
+            "status": "OK" if price else "FAILED",
+            "error": None if price else "PROVIDER_TIMEOUT",
+            "at": OBSERVED + timedelta(minutes=minutes),
+            "price": Decimal(price) if price else None,
+            "liquidity": Decimal("100.5") if price else None,
+        },
+    )
+
+
+@pytest.mark.database
+def test_bucketed_history_aggregates_numeric_values_in_sql(
+    repository: IngestionRepository,
+) -> None:
+    with repository._db.transaction() as session:
+        for minutes, price in (
+            (1, "3700"),
+            (3, "3702"),
+            (4, None),
+            (31, "3710.000000000000000001"),
+        ):
+            _summary_row(session, "USER_BUYS_ASSET", minutes, price)
+        _summary_row(session, "USER_SELLS_ASSET", 2, "3760.5")
+        _summary_row(session, "USER_SELLS_ASSET", 2, "9999", method="BANK")  # not requested
+    kampala = datetime(2000, 1, 1, tzinfo=ZoneInfo("Africa/Kampala"))
+
+    def load(span: timedelta) -> list[SeriesBucket]:
+        return repository.bucketed_history(
+            provider_id="binance",
+            pair=PAIR,
+            payment_method_ids=["MTNMobileMoney"],
+            since=OBSERVED - timedelta(days=2),
+            span=span,
+            origin=kampala,
+        )
+
+    buy, sell = load(timedelta(hours=1))
+    assert (buy.direction, sell.direction) == (
+        TradeDirection.USER_BUYS_ASSET,
+        TradeDirection.USER_SELLS_ASSET,
+    )
+    assert buy.start == OBSERVED  # 12:00 UTC is 15:00 in Kampala, a whole hour
+    assert (buy.samples, buy.failed) == (4, 1)
+    assert (buy.best_min, buy.best_max) == (Decimal("3700"), Decimal("3710.000000000000000001"))
+    assert buy.best_avg == Decimal("3704.00000000")  # NUMERIC average, rounded to 8 digits
+    assert isinstance(buy.best_avg, Decimal)
+    assert buy.liquidity_avg == Decimal("100.5")
+    (hour,) = spread_series([buy, sell], buy_method="MTNMobileMoney", sell_method="MTNMobileMoney")
+    assert hour.spread == Decimal("56.5")
+
+    five = load(timedelta(minutes=5))
+    assert [(b.direction.value, b.start.minute, b.samples) for b in five] == [
+        ("USER_BUYS_ASSET", 0, 3),
+        ("USER_SELLS_ASSET", 0, 1),
+        ("USER_BUYS_ASSET", 30, 1),
+    ]
+    (day_buy, _) = load(timedelta(days=1))
+    assert day_buy.start == datetime(2026, 12, 19, 21, 0, tzinfo=UTC)  # Kampala midnight
+    assert (
+        repository.bucketed_history(
+            provider_id="binance",
+            pair=PAIR,
+            payment_method_ids=[],
+            since=OBSERVED,
+            span=timedelta(hours=1),
+            origin=kampala,
+        )
+        == []
+    )
+
+
 @pytest.mark.database
 def test_snapshot_constraints(repository: IngestionRepository) -> None:
     db = repository._db
@@ -450,6 +540,26 @@ def test_ingestion_runs_end_to_end_through_the_api(
         ).json()["data"]
         assert history["points"][0]["status"] == "OK"
         assert history["points"][0]["best_price"] == "4005.000000000000000000"
+
+        aggregate = client.get(
+            "/api/v1/markets/history/aggregate",
+            params={
+                "buy_method": "MTNMobileMoney",
+                "sell_method": "MTNMobileMoney",
+                "bucket": "5m",
+            },
+        ).json()
+        assert aggregate["meta"]["data_mode"] == "MOCK"
+        (first,) = aggregate["data"]["buckets"]
+        assert first["buy"]["best_avg"] == "4005.00000000"  # a decimal string, never a float
+        assert first["spread"] is None or isinstance(first["spread"], str)
+        assert aggregate["data"]["latest_bucket"] == first["start"]
+
+        summary = client.get("/api/v1/analytics/summary", params={"days": 1}).json()["data"]
+        assert summary["data_mode"] == "MOCK"
+        assert summary["timezone"] == "Africa/Kampala"
+        assert {r["direction"] for r in summary["rails"]} == {"USER_BUYS_ASSET", "USER_SELLS_ASSET"}
+        assert sum(day["samples"] for day in summary["uptime"]) >= 6
 
         assert client.get("/api/v1/alerts", params={"state": "all"}).status_code == 200
         ready = client.get("/ready").json()

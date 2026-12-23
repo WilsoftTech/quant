@@ -595,3 +595,98 @@ export interface CostSimulationView extends CostSimulationInput {
   };
   tariffs: SimulatedCharge[];
 }
+
+// --- Phase 04: aggregated history and analytics ---------------------------------------------
+// Every spread here is gross (best sell minus best buy, before any charge).
+
+export type HistoryBucket = "5m" | "1h" | "1d";
+
+export interface SeriesBucket {
+  payment_method_id: string;
+  direction: TradeDirection;
+  start: string;
+  /** Successful and failed polling attempts in the bucket. */
+  samples: number;
+  failed: number;
+  best_min: string | null;
+  best_max: string | null;
+  best_avg: string | null;
+  liquidity_avg: string | null;
+}
+
+export interface SpreadBucket {
+  start: string;
+  buy: SeriesBucket | null;
+  sell: SeriesBucket | null;
+  /** Null unless both sides have a price in this bucket. Never interpolated. */
+  spread: string | null;
+  spread_ratio: string | null;
+}
+
+export interface AggregateHistory {
+  pair: TradingPair;
+  provider_id: string;
+  data_mode: DataMode;
+  bucket: HistoryBucket;
+  hours: number;
+  buy_method: string;
+  sell_method: string;
+  latest_bucket: string | null;
+  buckets: SpreadBucket[];
+}
+
+export interface RailStats {
+  payment_method_id: string;
+  direction: TradeDirection;
+  samples: number;
+  failed: number;
+  uptime_ratio: string | null;
+  best_avg: string | null;
+  liquidity_avg: string | null;
+}
+
+export interface DailySpread {
+  day: string;
+  hours: number;
+  spread_min: string;
+  spread_avg: string;
+  spread_max: string;
+  positive_hours: number;
+}
+
+export interface HourlySpread {
+  hour: number;
+  days: number;
+  spread_avg: string;
+}
+
+export interface PairStats {
+  buy_method: string;
+  sell_method: string;
+  hours: number;
+  positive_hours: number;
+  spread_avg: string | null;
+  spread_max: string | null;
+  daily: DailySpread[];
+  by_hour: HourlySpread[];
+}
+
+export interface DailyUptime {
+  day: string;
+  samples: number;
+  failed: number;
+  uptime_ratio: string | null;
+  alerts_opened: number;
+}
+
+export interface AnalyticsSummary {
+  pair: TradingPair;
+  provider_id: string;
+  data_mode: DataMode;
+  days: number;
+  timezone: string;
+  generated_at: string;
+  rails: RailStats[];
+  pairs: PairStats[];
+  uptime: DailyUptime[];
+}

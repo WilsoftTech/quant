@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Planned, not approved.** |
+| Status | **Approved 2026-12-23 and implemented**: see the [implementation report](PHASE_04_IMPLEMENTATION_REPORT.md). Reference prices (deliverable 10) deferred. |
 | Depends on | Phase 02 (snapshots, history), Phase 03 (opportunities, merchant scores) |
 | UI sections | `/markets`, `/opportunities`, `/merchants` (functional since Phase 03, to be upgraded), `/analytics` (currently "Planned · Phase 04") |
 | Ends with | `docs/phases/PHASE_04_IMPLEMENTATION_REPORT.md` |

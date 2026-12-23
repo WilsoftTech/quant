@@ -16,19 +16,19 @@
   /* Brand */
   --color-accent: #00d4a0;
   --color-accent-muted: #00d4a01f;
-  --color-info: #3b82f6;
-  --color-info-muted: #3b82f61f;
+  --color-info: #4a8cf7;
+  --color-info-muted: #4a8cf71f;
 
   /* Text */
   --color-fg: #f1f5f9;
   --color-fg-muted: #94a3b8;
-  --color-fg-subtle: #64748b;
+  --color-fg-subtle: #8090a5; /* >= 4.8:1 on every background token (WCAG AA) */
 
   /* Semantic */
   --color-positive: #22c55e;
   --color-positive-muted: #22c55e1f;
-  --color-negative: #ef4444;
-  --color-negative-muted: #ef44441f;
+  --color-negative: #f05656;
+  --color-negative-muted: #f056561f;
   --color-warning: #f59e0b;
   --color-warning-muted: #f59e0b1f;
 
@@ -72,7 +72,7 @@ body {
 }
 
 /* Visible, consistent keyboard focus for every interactive element. */
-:where(a, button, [role="button"], input, select, textarea, summary):focus-visible {
+:where(a, button, [role="button"], input, select, textarea, summary, [data-scroll-region]):focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
   border-radius: var(--radius-sm);

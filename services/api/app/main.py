@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from app.api.health import router as health_router
 from app.api.v1.routes import router as v1_router
@@ -75,7 +76,10 @@ def create_app(
     register_exception_handlers(app)
 
     # Middleware: last added runs first. Order (outer -> inner):
-    # RequestContext -> CORS -> RateLimit -> routes, so 429s still carry request IDs and CORS.
+    # RequestContext -> CORS -> RateLimit -> GZip -> routes, so 429s still carry request IDs and
+    # CORS. GZip: aggregated history is ~0.5 MB of repetitive JSON per poll (Phase 04). Responses
+    # hold no secrets or credentials, so compression leaks nothing (no BREACH-style exposure).
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     if settings.rate_limit_enabled:
         app.add_middleware(
             RateLimitMiddleware, requests_per_minute=settings.rate_limit_requests_per_minute

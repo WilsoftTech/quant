@@ -15,12 +15,12 @@ The source of truth for token values is `apps/web/app/globals.css` (`@theme`). T
 | `border` | `#243244` | Default 1px dividers and panel borders |
 | `border-strong` | `#33455C` | Emphasised borders, focused containers |
 | `accent` | `#00D4A0` | Brand, primary action, active navigation, focus ring |
-| `info` | `#3B82F6` | Informational, links, neutral highlights |
+| `info` | `#4A8CF7` | Informational, links, neutral highlights |
 | `fg` | `#F1F5F9` | Primary text and figures |
 | `fg-muted` | `#94A3B8` | Secondary text, labels |
-| `fg-subtle` | `#64748B` | Tertiary text, metadata (≥ 14px or non-essential only) |
+| `fg-subtle` | `#8090A5` | Tertiary text, metadata, table headers |
 | `positive` | `#22C55E` | Healthy, profitable, gains |
-| `negative` | `#EF4444` | Failed, loss, errors |
+| `negative` | `#F05656` | Failed, loss, errors |
 | `warning` | `#F59E0B` | Degraded, stale, simulation, caution |
 | `*-muted` | 12% alpha of the base | Badge and banner backgrounds |
 
@@ -29,6 +29,8 @@ The source of truth for token values is `apps/web/app/globals.css` (`@theme`). T
 * **Simulation data is always amber** and labelled "Simulation data". Live data is labelled "Live data". Never style mock data as live.
 * Use green/red only for financial direction or health, not for decoration.
 * The interface is dark-only (`color-scheme: dark`). There is no light theme in Phase 01.
+* Every text token passes WCAG AA (4.5:1) on `bg`, `bg-elevated`, `surface` and `surface-hover`, and the tone tokens also pass on their own `*-muted` badge backgrounds. Phase 04 raised `fg-subtle` (was `#64748B`, 3.9:1), `info` (was `#3B82F6`) and `negative` (was `#EF4444`) after a real-browser axe audit. Check a new token or pairing with axe before using it for text.
+* Charts read colours from `CHART_COLORS` in `components/charts/time-series-chart.tsx` (a canvas cannot read CSS variables). Keep it in step with `globals.css`.
 
 ## 2. Typography
 
@@ -54,7 +56,9 @@ Tailwind defaults: `sm` 640px · `md` 768px · `lg` 1024px · `xl` 1280px.
 | `≥ lg` | Wider page gutters (`px-8`), top-bar context text visible. |
 
 * Layout variables: `--sidebar-width`, `--sidebar-width-collapsed`, `--topbar-height` (3.5rem).
-* Content uses a responsive grid of panels. Dense tables scroll horizontally inside their panel and never overflow the page.
+* Content uses a responsive grid of panels. Dense tables scroll horizontally inside their panel and never overflow the page. `Panel` carries `min-w-0` so a wide table cannot stretch a grid column; give any other grid child that holds a table `min-w-0` too.
+* A wrapper that scrolls must be reachable by keyboard: spread `scrollRegion(label)` (`components/ui/scroll-region.ts`) onto it. That makes it a named, focusable region with the standard focus ring. Do not add it to a wrapper that never scrolls; a useless tab stop is worse than none.
+* Verified at 390 px: no page scrolls sideways.
 * Radii: `sm` 4px (badges, focus ring) · `md` 6px (controls) · `lg` 10px (panels).
 
 ## 4. Component conventions
@@ -65,6 +69,9 @@ Tailwind defaults: `sm` 640px · `md` 768px · `lg` 1024px · `xl` 1280px.
 | `Badge`, `DataModeBadge` | `components/ui/badge.tsx` | Tones: neutral / accent / info / positive / negative / warning. Always contains text. |
 | `LoadingState`, `ErrorState`, `EmptyState` | `components/ui/states.tsx` | Every data region renders exactly one of loading / error / empty / data. Errors say what failed and offer a retry; they never show stack traces. |
 | `CapabilityBadge` | `features/overview/capability-badge.tsx` | Maps provider capability statuses (VERIFIED_LIVE, …) to tone and label |
+| `TimeSeriesChart` | `components/charts/time-series-chart.tsx` | Lightweight Charts line or histogram series in EAT. A `<figure>` named by a hidden caption; dashed lines tell series apart; gaps are never interpolated. Values reach it only through `lib/charts/adapter.ts` ([ADR 0013](docs/decisions/0013-chart-library-lightweight-charts.md)). Pair every chart with a table of the same data. |
+| `Drawer` | `components/ui/drawer.tsx` | Modal side sheet (`role="dialog"`, `aria-modal`): focus moves in and is trapped, Escape and the backdrop close it, focus returns to the opener. Up to 40rem wide, full width on phones. |
+| `scrollRegion` | `components/ui/scroll-region.ts` | Props for a keyboard-reachable horizontal scroll wrapper |
 | Shell | `components/shell/*` | `NAV_ITEMS` is the single navigation definition. Unbuilt sections are marked *planned* with their phase. |
 
 * **Never display a fabricated value.** If data is unavailable, say so. Stale data stays visible but is marked stale with its timestamp.
@@ -73,7 +80,7 @@ Tailwind defaults: `sm` 640px · `md` 768px · `lg` 1024px · `xl` 1280px.
 
 ## 5. Motion
 
-* Library: Framer Motion (`MotionConfig reducedMotion="user"`). GSAP and charting arrive in Phase 04.
+* Library: Framer Motion only (`MotionConfig reducedMotion="user"`). GSAP is not used ([ADR 0014](docs/decisions/0014-motion-polling-compression.md)). Charts do not animate.
 * Purpose only: orientation (sidebar collapse, drawer), state change (status transitions). No looping or attention-seeking animation on financial figures.
 * Duration 150–250ms, easing `--ease-out-quant` (`cubic-bezier(0.22, 1, 0.36, 1)`).
 * `prefers-reduced-motion: reduce` disables transitions and animations globally (CSS) and in Framer Motion.
@@ -83,7 +90,9 @@ Tailwind defaults: `sm` 640px · `md` 768px · `lg` 1024px · `xl` 1280px.
 * A skip link to `#main-content` is the first focusable element.
 * Visible `:focus-visible` ring (2px accent) on all interactive elements.
 * Landmarks: `nav` (labelled), `header`, `main`, `footer`. The mobile drawer is `role="dialog"` with `aria-modal`.
-* Text contrast on `bg`/`surface`: `fg` and `fg-muted` pass AA. Use `fg-subtle` only for non-essential metadata.
+* Text contrast: every text token passes AA on every background token (§1).
 * Status regions use `aria-live="polite"`. Icons are `aria-hidden` and paired with text.
 * Touch targets are at least 36px (`size-9`) in the shell.
-* Not yet verified with a screen reader or an automated axe audit; scheduled for Phase 04.
+* Charts are named figures with a data table alongside. Wide tables scroll inside focusable, named regions (`scrollRegion`).
+* **Audited in Phase 04.** axe-core runs in the unit tests (structure; jsdom cannot judge contrast or scrolling) and in headless Chrome with every rule on, at 1440 px and 390 px. Result: zero violations on every page. The same pass checked full keyboard order, drawer focus trap and restore, and reduced motion. See the [Phase 04 report](docs/phases/PHASE_04_IMPLEMENTATION_REPORT.md).
+* **Not yet done:** a pass with a real screen reader (NVDA or VoiceOver). The accessible names, roles and live regions it would rely on are tested; how they sound is not.

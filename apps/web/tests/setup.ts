@@ -3,8 +3,12 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 
-afterEach(() => {
+// jsdom has no canvas: charts are replaced by a recorder (tests/mocks/lightweight-charts.ts).
+vi.mock("lightweight-charts", () => import("./mocks/lightweight-charts"));
+
+afterEach(async () => {
   cleanup();
+  (await import("./mocks/lightweight-charts")).charts.length = 0;
   window.localStorage.clear();
 });
 

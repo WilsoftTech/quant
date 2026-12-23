@@ -5,6 +5,7 @@ import { useCallback, useState } from "react";
 
 import { Badge, DataModeBadge } from "@/components/ui/badge";
 import { Panel, Stat } from "@/components/ui/panel";
+import { scrollRegion } from "@/components/ui/scroll-region";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { GRADE_TONE } from "@/features/opportunities/opportunities-view";
 import { useApiResource } from "@/hooks/use-api-resource";
@@ -19,6 +20,13 @@ interface Data {
   merchants: MerchantSummaryView[];
 }
 
+const ADVERTISER_KEY = /^[0-9a-f]{32}$/;
+
+export function merchantFromHash(hash: string): string | null {
+  const key = hash.replace(/^#/, "");
+  return ADVERTISER_KEY.test(key) ? key : null;
+}
+
 export function MerchantsView({ client = apiClient }: { client?: ApiClient }) {
   const loader = useCallback(
     async (signal: AbortSignal): Promise<Data> => {
@@ -31,7 +39,14 @@ export function MerchantsView({ client = apiClient }: { client?: ApiClient }) {
     [client],
   );
   const resource = useApiResource(loader, { intervalMs: REFRESH_MS });
-  const [selected, setSelected] = useState<string | null>(null);
+  // `/merchants#<advertiser key>` opens that counterparty (links from opportunity details).
+  const [selected, setSelectedState] = useState<string | null>(() =>
+    typeof window === "undefined" ? null : merchantFromHash(window.location.hash),
+  );
+  const setSelected = useCallback((key: string | null) => {
+    setSelectedState(key);
+    window.history.replaceState(null, "", key ? `#${key}` : window.location.pathname);
+  }, []);
   const status = resource.data?.status;
 
   return (
@@ -104,7 +119,7 @@ function MerchantTable({
     return <EmptyState title="No counterparties yet">No fresh snapshot lists a counterparty.</EmptyState>;
   }
   return (
-    <div className="overflow-x-auto">
+    <div {...scrollRegion("Counterparties")}>
       <table className="w-full min-w-[40rem] text-left text-xs">
         <caption className="sr-only">Counterparties with reliability scores</caption>
         <thead>

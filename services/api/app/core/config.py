@@ -20,7 +20,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from app.domain.currency import get_crypto_asset, get_fiat_currency
 
 APP_VERSION: Final = "0.3.1"
-CURRENT_PHASE: Final = "PHASE_03A"
+CURRENT_PHASE: Final = "PHASE_04"
 
 #: Hosts the Binance adapter may contact. Prevents a mis-set base URL from sending traffic
 #: (or, in future phases, credentials) to an arbitrary host.

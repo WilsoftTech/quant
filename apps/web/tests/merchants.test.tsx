@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { MerchantsView } from "@/features/merchants/merchants-view";
+import { MerchantsView, merchantFromHash } from "@/features/merchants/merchants-view";
 import { createApiClient } from "@/lib/api/client";
 import type { ApiEnvelope, MerchantSummaryView } from "@/types/api";
 
@@ -112,5 +112,19 @@ describe("Merchants", () => {
       "/merchants": { body: list() },
     });
     expect(await screen.findByText("No counterparties yet")).toBeInTheDocument();
+  });
+
+  it("opens the counterparty named in the URL hash and keeps the hash in step", async () => {
+    const key = "0123456789abcdef0123456789abcdef";
+    window.history.replaceState(null, "", `/merchants#${key}`);
+    renderMerchants({
+      "/ingestion/status": { body: ingestionStatus() },
+      "/merchants": { body: list(merchantSummary()) },
+      [`/merchants/${key}`]: { body: merchantDetail() },
+    });
+    expect(await screen.findByText("Days observed")).toBeInTheDocument();
+    expect(merchantFromHash("#not-a-key")).toBeNull();
+    expect(merchantFromHash(`#${key}`)).toBe(key);
+    window.history.replaceState(null, "", "/");
   });
 });

@@ -2,15 +2,18 @@
 
 import { AlertTriangle, FlaskConical, PauseCircle, ShieldAlert, ShieldCheck, Target } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useId, useState } from "react";
+import { useCallback, useState } from "react";
 
 import { Badge, DataModeBadge, FreshnessBadge, type Tone } from "@/components/ui/badge";
+import { Drawer } from "@/components/ui/drawer";
 import { Panel, Stat } from "@/components/ui/panel";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { useApiResource } from "@/hooks/use-api-resource";
+import { useNow } from "@/hooks/use-now";
 import { apiClient, type ApiClient } from "@/lib/api/client";
 import { formatDateTime, formatDecimal, formatRatioAsPercent, humanize, plainDecimal } from "@/lib/format";
 import type {
+  DataFreshness,
   EvaluationWarning,
   LegView,
   MerchantGrade,
@@ -24,6 +27,7 @@ const REFRESH_MS = 15_000;
 interface BoardData {
   engine: OpportunityEngineStatus;
   opportunities: OpportunityView[];
+  view: "active" | "all";
 }
 
 export const GRADE_TONE: Record<MerchantGrade, Tone> = {
@@ -58,15 +62,16 @@ export function returnPercent(value: string | null | undefined): string {
 }
 
 export function OpportunitiesView({ client = apiClient }: { client?: ApiClient }) {
+  const [view, setView] = useState<"active" | "all">("active");
   const loader = useCallback(
     async (signal: AbortSignal): Promise<BoardData> => {
       const [engine, opportunities] = await Promise.all([
         client.opportunityEngine({ signal }),
-        client.opportunities("active", { signal }),
+        client.opportunities(view, { signal }),
       ]);
-      return { engine: engine.data, opportunities: opportunities.data };
+      return { engine: engine.data, opportunities: opportunities.data, view };
     },
-    [client],
+    [client, view],
   );
   const board = useApiResource(loader, { intervalMs: REFRESH_MS });
   const engine = board.data?.engine;
@@ -125,7 +130,30 @@ export function OpportunitiesView({ client = apiClient }: { client?: ApiClient }
         </div>
       )}
 
-      {board.data && engine?.enabled && <OpportunityList opportunities={board.data.opportunities} />}
+      {board.data && engine?.enabled && (
+        <div className="space-y-3">
+          <div role="group" aria-label="Which opportunities" className="flex gap-1">
+            {(["active", "all"] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={view === option}
+                onClick={() => setView(option)}
+                className={`h-9 rounded-md border px-3 text-xs font-medium ${
+                  view === option
+                    ? "border-accent bg-accent-muted text-accent"
+                    : "border-border text-fg-muted hover:bg-surface-hover"
+                }`}
+              >
+                {option === "active" ? "Active now" : "Recent (stored)"}
+              </button>
+            ))}
+          </div>
+          {board.data.view === view && (
+            <OpportunityList opportunities={board.data.opportunities} recent={view === "all"} />
+          )}
+        </div>
+      )}
 
       <p className="text-right text-[11px] text-fg-subtle">
         Last updated {formatDateTime(board.updatedAt ?? null)}
@@ -210,19 +238,20 @@ function CostReadinessPanel({ engine }: { engine: OpportunityEngineStatus }) {
   );
 }
 
-function OpportunityList({ opportunities }: { opportunities: OpportunityView[] }) {
+function OpportunityList({ opportunities, recent }: { opportunities: OpportunityView[]; recent: boolean }) {
   if (opportunities.length === 0) {
     return (
-      <Panel title="Active opportunities">
-        <EmptyState title="No opportunity right now">
-          No buy-then-sell cycle on the fresh snapshots clears its costs and thresholds. This is
-          the normal state of an efficient market.
+      <Panel title={recent ? "Recent opportunities" : "Active opportunities"}>
+        <EmptyState title={recent ? "Nothing stored yet" : "No opportunity right now"}>
+          {recent
+            ? "No opportunity has been stored within the retention window."
+            : "No buy-then-sell cycle on the fresh snapshots clears its costs and thresholds. This is the normal state of an efficient market."}
         </EmptyState>
       </Panel>
     );
   }
   return (
-    <section aria-label="Active opportunities" className="space-y-3">
+    <section aria-label={recent ? "Recent opportunities" : "Active opportunities"} className="space-y-3">
       {opportunities.map((opportunity) => (
         <OpportunityCard key={opportunity.id} opportunity={opportunity} />
       ))}
@@ -231,8 +260,8 @@ function OpportunityList({ opportunities }: { opportunities: OpportunityView[] }
 }
 
 function OpportunityCard({ opportunity: o }: { opportunity: OpportunityView }) {
-  const [expanded, setExpanded] = useState(false);
-  const detailsId = useId();
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
   const net = o.gate.status === "PASSED" ? o.projection : null;
   const label = `Buy ${o.pair.asset} via ${o.buy.payment_method_id}, sell via ${o.sell.payment_method_id}`;
   return (
@@ -245,7 +274,9 @@ function OpportunityCard({ opportunity: o }: { opportunity: OpportunityView }) {
           </h2>
           <p className="text-[11px] text-fg-subtle">
             {humanize(o.kind)} · detected {formatDateTime(o.detected_at)}
+            {o.ended_at && <> · ended {formatDateTime(o.ended_at)}{o.end_reason ? ` (${humanize(o.end_reason).toLowerCase()})` : ""}</>}
           </p>
+          {!o.ended_at && <Expiry freshness={o.freshness} />}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={net ? "positive" : "warning"}>{net ? "Projected net profit" : "Gross only"}</Badge>
@@ -298,14 +329,26 @@ function OpportunityCard({ opportunity: o }: { opportunity: OpportunityView }) {
 
       <button
         type="button"
-        onClick={() => setExpanded((value) => !value)}
-        aria-expanded={expanded}
-        aria-controls={detailsId}
+        onClick={() => setOpen(true)}
+        aria-haspopup="dialog"
         className="text-xs font-medium text-accent hover:underline"
       >
-        {expanded ? "Hide breakdown" : net ? "Show cost breakdown" : "Show why net is withheld"}
+        {net ? "Open details and cost breakdown" : "Open details: why net is withheld"}
       </button>
-      {expanded && <Breakdown id={detailsId} opportunity={o} />}
+      <Drawer
+        open={open}
+        onClose={close}
+        title={`Buy via ${o.buy.payment_method_id}, sell via ${o.sell.payment_method_id}`}
+        description={`${humanize(o.state)} · ${o.data_mode === "MOCK" ? "simulation data" : "live data"} · evaluated ${o.evaluations} times`}
+      >
+        <div className="space-y-5">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <LegDetails leg={o.buy} />
+            <LegDetails leg={o.sell} />
+          </div>
+          <Breakdown opportunity={o} />
+        </div>
+      </Drawer>
     </article>
   );
 }
@@ -323,10 +366,77 @@ function GradeBadge({ leg }: { leg: LegView }) {
   );
 }
 
-function Breakdown({ id, opportunity: o }: { id: string; opportunity: OpportunityView }) {
+/** When the older leg's data stops being fresh. Simulation data never expires (or counts). */
+function Expiry({ freshness }: { freshness: DataFreshness }) {
+  const now = useNow(1_000);
+  if (freshness.state === "MOCK" || !freshness.observed_at || freshness.max_age_seconds === null) {
+    return null;
+  }
+  const expires = Date.parse(freshness.observed_at) + freshness.max_age_seconds * 1000;
+  if (now === null) return null;
+  const left = Math.max(0, Math.floor((expires - now) / 1000));
+  return (
+    <p className="text-[11px] text-fg-muted">
+      {left > 0 ? (
+        <>
+          Data fresh for{" "}
+          <span className="figure text-fg">
+            {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}
+          </span>{" "}
+          more (until {formatDateTime(new Date(expires))})
+        </>
+      ) : (
+        <span className="text-warning">Data is past its freshness window; awaiting the next cycle.</span>
+      )}
+    </p>
+  );
+}
+
+function LegDetails({ leg }: { leg: LegView }) {
+  const ad = leg.advertisement;
+  const buying = leg.direction === "USER_BUYS_ASSET";
+  const counterparty = buying ? "Seller" : "Buyer";
+  return (
+    <section aria-label={buying ? "Buy leg" : "Sell leg"} className="space-y-2 rounded-md border border-border p-3 text-xs">
+      <h3 className="font-display text-sm font-semibold">
+        {buying ? "Buy" : "Sell"} via {leg.payment_method_id}
+      </h3>
+      <dl className="grid grid-cols-2 gap-2">
+        <Stat label="Price" value={fiat(ad.price)} />
+        <Stat label="Available" value={formatDecimal(ad.available_quantity, { maxFractionDigits: 2 })} />
+        <Stat
+          label="Limits"
+          value={`${formatDecimal(ad.min_limit, { maxFractionDigits: 2 })} – ${formatDecimal(ad.max_limit, { maxFractionDigits: 2 })}`}
+          hint={ad.limit_unit_verified ? undefined : "unit unverified"}
+        />
+        <Stat label="Payment window" value={ad.payment_window_minutes === null ? "unknown" : `${ad.payment_window_minutes} min`} />
+        <Stat
+          label={counterparty}
+          value={
+            <Badge tone={GRADE_TONE[leg.counterparty.grade]}>
+              {leg.counterparty.grade} · {leg.counterparty.score}
+            </Badge>
+          }
+          hint={leg.counterparty.low_history ? "little history" : undefined}
+        />
+        <Stat label="Observed" value={formatDateTime(leg.observed_at)} />
+      </dl>
+      <p className="flex flex-wrap gap-x-3 gap-y-1">
+        <Link href={`/markets#slice-${leg.payment_method_id}`} className="text-accent hover:underline">
+          Underlying {leg.payment_method_id} snapshot
+        </Link>
+        <Link href={`/merchants#${ad.advertiser_key}`} className="text-accent hover:underline">
+          {counterparty} {ad.advertiser_key.slice(0, 8)} history
+        </Link>
+      </p>
+    </section>
+  );
+}
+
+function Breakdown({ opportunity: o }: { opportunity: OpportunityView }) {
   const net = o.gate.status === "PASSED" ? o.projection : null;
   return (
-    <div id={id} className="space-y-3">
+    <div className="space-y-3">
       {!net && (
         <div className="rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-xs">
           <p className="font-medium text-warning">Why no net figure is shown</p>
@@ -337,8 +447,9 @@ function Breakdown({ id, opportunity: o }: { id: string; opportunity: Opportunit
           </ul>
         </div>
       )}
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[28rem] text-left text-xs">
+      {/* Two columns: labels wrap and amounts stay on one line, so it fits a 390 px drawer. */}
+      <div>
+        <table className="w-full text-left text-xs">
           <caption className="sr-only">Cash flows and costs of this cycle</caption>
           <tbody>
             <Row label={`Pay for ${formatDecimal(o.quantity)} ${o.pair.asset} (rounded up)`} value={fiat(o.fiat_paid)} />
@@ -383,7 +494,7 @@ function Row({ label, value, strong = false, note }: { label: string; value: str
         {label}
         {note && <span className="figure ml-2 text-fg-subtle">{note}</span>}
       </th>
-      <td className={`figure py-1.5 text-right ${strong ? "text-fg" : ""}`}>{value}</td>
+      <td className={`figure whitespace-nowrap py-1.5 text-right align-top ${strong ? "text-fg" : ""}`}>{value}</td>
     </tr>
   );
 }

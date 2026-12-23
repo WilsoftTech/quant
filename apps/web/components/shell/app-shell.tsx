@@ -93,7 +93,7 @@ function TopBar({ onOpenMenu, menuOpen }: { onOpenMenu: () => void; menuOpen: bo
       </button>
       <div className="flex min-w-0 items-center gap-2 md:hidden">
         <BrandMark className="size-6 shrink-0" />
-        <span className="font-display text-sm font-bold tracking-[0.14em]">
+        <span className="hidden font-display text-sm font-bold tracking-[0.14em] min-[400px]:inline">
           W<span className="text-accent">Q</span>
         </span>
       </div>

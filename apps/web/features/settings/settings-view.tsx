@@ -69,8 +69,17 @@ export function SettingsView() {
               <ul className="flex flex-wrap gap-2">
                 {system.data.info.integrations.map((integration) => (
                   <li key={integration.name}>
-                    <Badge title={`Planned for ${integration.planned_phase}`}>
-                      {humanize(integration.name)} · {integration.planned_phase.replace("_", " ")}
+                    <Badge
+                      title={
+                        integration.planned_phase.startsWith("PHASE_")
+                          ? `Planned for ${integration.planned_phase}`
+                          : "Not scheduled in any phase yet"
+                      }
+                    >
+                      {humanize(integration.name)} ·{" "}
+                      {integration.planned_phase.startsWith("PHASE_")
+                        ? integration.planned_phase.replace("_", " ")
+                        : humanize(integration.planned_phase)}
                     </Badge>
                   </li>
                 ))}

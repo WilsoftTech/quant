@@ -5,6 +5,7 @@ import { useCallback, useId, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Stat } from "@/components/ui/panel";
+import { scrollRegion } from "@/components/ui/scroll-region";
 import { ErrorState, LoadingState } from "@/components/ui/states";
 import { useApiResource } from "@/hooks/use-api-resource";
 import type { ApiClient } from "@/lib/api/client";
@@ -162,7 +163,7 @@ function BracketTable({ version }: { version: TariffVersionView }) {
     );
   }
   return (
-    <div className="overflow-x-auto rounded-md border border-border">
+    <div {...scrollRegion(`Charges of version ${version.version}`, "overflow-x-auto rounded-md border border-border")}>
       <table className="w-full text-xs">
         <caption className="sr-only">Charges of version {version.version} by amount</caption>
         <thead>

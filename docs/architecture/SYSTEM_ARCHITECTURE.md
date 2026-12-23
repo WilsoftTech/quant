@@ -54,7 +54,7 @@ There are no queues, caches, workers or separate services. Market-data ingestion
 | Future integration | Where it plugs in |
 |---|---|
 | More exchanges (OKX, Bybit P2P, …) | New `MarketDataProvider` subclass + registry entry |
-| CoinGecko reference prices (Phase 04) | A separate `ReferencePriceProvider` contract (not the P2P contract) |
+| CoinGecko reference prices (deferred from Phase 04; reported as `DEFERRED` in `/system/info`) | A separate `ReferencePriceProvider` contract (not the P2P contract) |
 | Telegram alerts (Phase 05) | A notification service consuming opportunity lifecycle changes (`OpportunityService` already produces them per cycle) |
 | AI providers | A service behind an interface in `services/`, gated by `AI_ENABLED` |
 | Mobile-money providers | Read-only statement/reconciliation adapters (Phase 07). No payment initiation without a new ADR and review. |
@@ -87,7 +87,7 @@ There are no queues, caches, workers or separate services. Market-data ingestion
 ```
 
 * **Off by default** (`INGESTION_ENABLED=false`): continuous writes keep a serverless database awake. Enabling it requires `DATABASE_URL` and `ADVERTISER_PSEUDONYM_KEY`.
-* **Read paths:** `/ingestion/status` and `/markets/snapshots/latest` read memory only. `/markets/history` and `/alerts` read the database.
+* **Read paths:** `/ingestion/status` and `/markets/snapshots/latest` read memory only. `/markets/history`, `/markets/history/aggregate`, `/analytics/summary` and `/alerts` read the database.
 * **Readiness** reports an optional `ingestion` check (last cycle outcome). It never blocks readiness.
 * **Single instance:** one API process while ingestion runs (no leader election).
 * **Privacy:** advertiser nicknames are replaced by keyed pseudonyms before anything is stored, logged or returned ([ADR 0008](../decisions/0008-snapshot-storage-minimization-retention.md)).
@@ -138,6 +138,24 @@ There are no queues, caches, workers or separate services. Market-data ingestion
 * **Reads:** `/cost-profiles` (summary and per-pair status), `/cost-profiles/tariffs/{key}` (brackets, evidence, history), `/cost-profiles/simulation` (costs only, never a profit).
 * Design: [ADR 0012](../decisions/0012-verified-tariffs-and-profitability-gate.md). Formulas: FINANCIAL_PRECISION.md §9.
 
+## 6b. Aggregation and analytics (Phase 04)
+
+```text
+market_snapshots (NUMERIC summaries, 90 d)
+   └▶ ingestion repository: date_bin(span, observed_at, origin = 2000-01-01 00:00 EAT)
+        avg / min / max of best price and liquidity in SQL, NUMERIC; count of samples and failures
+   └▶ app/domain/market_analytics.py (pure, Decimal)
+        spread_series: best sell avg − best buy avg per bucket; only where both sides have a value
+        market_analytics: rail stats, daily spread, by-hour spread, daily uptime (EAT days)
+```
+
+* `GET /markets/history/aggregate?buy_method&sell_method&bucket=5m|1h|1d&hours` returns both sides and the gross spread per bucket. Each bucket size has a maximum window, checked before storage is touched (422): 5m up to 72 h, 1h up to 30 days, 1d up to 90 days. That caps a response at 864 buckets per side.
+* `GET /analytics/summary?days=1..30` builds every statistic from hourly buckets, plus provider alerts opened in the window.
+* Buckets are aligned to midnight in `APP_TIMEZONE` (EAT), so daily and hourly statistics match the clock people read. Averages are weighted by successful samples and rounded to 8 places (ROUND_HALF_EVEN); ratios to 10.
+* Spreads are **gross** (before any fee, tax or settlement charge) and never interpolated across a gap. They are context, not a profit figure. Net figures come only from the opportunity engine and its gate (ADR 0012).
+* Large responses are gzip-compressed (ADR 0014).
+* Measured on 76,032 synthetic rows (local Postgres, median of 3, uncompressed): the 5m/72 h cross-rail aggregate takes 327 ms and is 528 KB (45 KB gzip); 1h/30 d 158 ms; 1d/90 d 71 ms; analytics 7 d 124 ms; 30 d 410 ms.
+
 ## 7. Frontend
 
 * App Router with `cacheComponents` enabled. Pages are static shells, and live system data is fetched client-side from the API (`lib/api/client.ts`) with timeouts and abort handling.
@@ -146,6 +164,7 @@ There are no queues, caches, workers or separate services. Market-data ingestion
 * The markets page polls `/ingestion/status` and `/markets/snapshots/latest` every 15 s (memory reads). Each slice shows a `FreshnessBadge`, the last failed attempt if any, and active alerts. Decimal strings are formatted with string arithmetic (`lib/format.ts`), never `parseFloat`.
 * `/opportunities` polls `/opportunities/engine` and `/opportunities?state=active` every 15 s; each card shows projected net, or that net is withheld and why, data mode, freshness, warnings and an expandable cost breakdown. `/merchants` polls `/ingestion/status` and `/merchants` every 30 s and loads a counterparty's stored history on selection.
 * `/settings/cost-profiles` shows every tariff with its brackets, source, status, history and the review commands, plus a cost simulator.
+* **Phase 04.** Markets adds filters and sorting on the ad tables (in the browser, on the current snapshot), merchant grades (`/merchants`, every 5 min) and history charts (`/markets/history/aggregate`, every 60 s, six ranges from 6 h to 90 d) with a stale marker and a data table. Opportunities adds an Active / Recent toggle and a detail drawer with a freshness countdown and links to the underlying snapshot (`/markets#slice-<method>`) and counterparty (`/merchants#<pseudonym>`). `/analytics` polls `/analytics/summary` every 5 min. Charts use Lightweight Charts behind `lib/charts/adapter.ts`, the only place a decimal string becomes a number ([ADR 0013](../decisions/0013-chart-library-lightweight-charts.md)).
 * Planned sections render an explicit "Planned · Phase N" page with no data.
 
 ## 8. Runtime and deployment (current)

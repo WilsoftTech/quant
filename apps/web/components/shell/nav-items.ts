@@ -69,9 +69,9 @@ export const NAV_ITEMS: readonly NavItem[] = [
     href: "/analytics",
     label: "Analytics",
     icon: BarChart3,
-    availability: "planned",
+    availability: "available",
     phase: "Phase 04",
-    description: "Historical spreads, liquidity and price behaviour by payment method.",
+    description: "Daily gross spreads, best hours, rail comparison and provider uptime.",
   },
   {
     href: "/merchants",

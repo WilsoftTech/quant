@@ -57,6 +57,36 @@ def test_history_parameters_are_validated(client: TestClient) -> None:
     assert bad_state.status_code == 422
 
 
+def test_aggregates_and_analytics_need_storage(client: TestClient) -> None:
+    for path, params in (
+        ("/api/v1/markets/history/aggregate", {"buy_method": "MTN", "sell_method": "MTN"}),
+        ("/api/v1/analytics/summary", {}),
+    ):
+        response = client.get(path, params=params)
+        assert response.status_code == 503, path
+        assert_error_contract(response.json(), "SERVICE_UNAVAILABLE")
+
+
+def test_aggregate_parameters_are_validated(client: TestClient) -> None:
+    base = {"buy_method": "MTNMobileMoney", "sell_method": "airtelmoney"}
+    for params in (
+        {**base, "bucket": "15m"},
+        {**base, "bucket": "5m", "hours": "73"},  # 5-minute buckets cover at most 72 h
+        {**base, "bucket": "1h", "hours": "721"},
+        {**base, "hours": "0"},
+        {**base, "hours": "2161"},
+        {"buy_method": "MTN Mobile", "sell_method": "MTN"},
+        {"buy_method": "MTN"},
+    ):
+        response = client.get("/api/v1/markets/history/aggregate", params=params)
+        # Validation runs before storage is needed, so 503 here would mean "accepted".
+        assert response.status_code == 422, params
+        assert_error_contract(response.json(), "VALIDATION_ERROR")
+    for days in ("0", "31"):
+        response = client.get("/api/v1/analytics/summary", params={"days": days})
+        assert response.status_code == 422
+
+
 def test_readiness_reports_ingestion_without_blocking(client: TestClient) -> None:
     body = client.get("/ready").json()
     ingestion = next(c for c in body["checks"] if c["name"] == "ingestion")
@@ -72,7 +102,7 @@ def test_readiness_reports_ingestion_without_blocking(client: TestClient) -> Non
 
 def test_system_info_reports_phase_two_and_ingestion_flag(client: TestClient) -> None:
     data = client.get("/api/v1/system/info").json()["data"]
-    assert data["phase"] == "PHASE_03A"
+    assert data["phase"] == "PHASE_04"
     assert data["ingestion_enabled"] is False
     planned = {i["name"]: i["planned_phase"] for i in data["integrations"]}
-    assert planned["coingecko"] == "PHASE_04"
+    assert planned["coingecko"] == "DEFERRED"

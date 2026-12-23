@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 
-import { PlannedFeature } from "@/features/planned/planned-feature";
+import { AnalyticsView } from "@/features/analytics/analytics-view";
 
-export const metadata: Metadata = { title: "Analytics (planned)" };
+export const metadata: Metadata = { title: "Analytics" };
 
 export default function Page() {
-  return <PlannedFeature href="/analytics" />;
+  return <AnalyticsView />;
 }

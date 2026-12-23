@@ -5,6 +5,7 @@ import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Panel, Stat } from "@/components/ui/panel";
+import { scrollRegion } from "@/components/ui/scroll-region";
 import { ErrorState } from "@/components/ui/states";
 import { ApiError, type ApiClient } from "@/lib/api/client";
 import { formatDecimal } from "@/lib/format";
@@ -226,7 +227,7 @@ function ChargeTable({ title, charges }: { title: string; charges: SimulatedChar
     return <p className="text-xs text-fg-muted">No tariff is recorded yet, so nothing can be priced.</p>;
   }
   return (
-    <div className="overflow-x-auto">
+    <div {...scrollRegion(title)}>
       <table className="w-full min-w-[34rem] text-xs">
         <caption className="pb-2 text-left text-[11px] font-medium uppercase tracking-wider text-fg-subtle">
           {title}

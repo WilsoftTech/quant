@@ -7,6 +7,7 @@ export function Panel({
   children,
   className = "",
   as: Tag = "section",
+  id,
 }: {
   title?: ReactNode;
   description?: ReactNode;
@@ -14,9 +15,11 @@ export function Panel({
   children: ReactNode;
   className?: string;
   as?: "section" | "div" | "article";
+  /** Anchor target, e.g. for links from other pages (`/markets#slice-…`). */
+  id?: string;
 }) {
   return (
-    <Tag className={`rounded-lg border border-border bg-bg-elevated ${className}`}>
+    <Tag id={id} className={`min-w-0 scroll-mt-20 rounded-lg border border-border bg-bg-elevated ${className}`}>
       {(title || actions) && (
         <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3">
           <div className="min-w-0">

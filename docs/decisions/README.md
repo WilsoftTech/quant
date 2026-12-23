@@ -14,5 +14,7 @@
 | [0010](0010-opportunity-definition-lifecycle.md) | Opportunity definition, lifecycle and retention | Accepted |
 | [0011](0011-merchant-reliability-score.md) | Merchant reliability score from Binance's 30-day statistics | Accepted |
 | [0012](0012-verified-tariffs-and-profitability-gate.md) | Verified, versioned tariffs and a single profitability gate | Accepted |
+| [0013](0013-chart-library-lightweight-charts.md) | TradingView Lightweight Charts, behind a float-converting adapter | Accepted |
+| [0014](0014-motion-polling-compression.md) | Framer Motion only, polling instead of a push channel, gzip for large reads | Accepted |
 
 New ADRs follow the same structure: Context → Decision → Consequences → Revisit when. Number them sequentially and never rewrite an accepted ADR; supersede it with a new one.

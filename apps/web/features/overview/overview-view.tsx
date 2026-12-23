@@ -6,6 +6,7 @@ import { useCallback } from "react";
 
 import { Badge, DataModeBadge } from "@/components/ui/badge";
 import { Panel, Stat } from "@/components/ui/panel";
+import { scrollRegion } from "@/components/ui/scroll-region";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { CapabilityStatusBadge } from "@/features/overview/capability-badge";
 import { useSystemStatus } from "@/features/system/system-status";
@@ -174,7 +175,7 @@ export function OverviewView({ client = apiClient }: { client?: ApiClient }) {
       </div>
 
       <div className="grid gap-4 xl:grid-cols-5">
-        <motion.div className="xl:col-span-3" variants={fade} initial="hidden" animate="show" custom={3}>
+        <motion.div className="min-w-0 xl:col-span-3" variants={fade} initial="hidden" animate="show" custom={3}>
           <Panel title="Market-data providers" description="Capability classification from the feasibility study">
             {overview.status === "loading" && <LoadingState rows={5} />}
             {overview.status === "error" && !overview.data && (
@@ -184,7 +185,7 @@ export function OverviewView({ client = apiClient }: { client?: ApiClient }) {
           </Panel>
         </motion.div>
 
-        <motion.div className="space-y-4 xl:col-span-2" variants={fade} initial="hidden" animate="show" custom={4}>
+        <motion.div className="min-w-0 space-y-4 xl:col-span-2" variants={fade} initial="hidden" animate="show" custom={4}>
           <Panel title="Supported markets" description="Availability at the active provider">
             {overview.status === "loading" && <LoadingState rows={3} />}
             {overview.status === "error" && !overview.data && (
@@ -224,7 +225,7 @@ function ProviderTable({ providers }: { providers: ProviderSummary[] }) {
             {provider.active && <Badge tone="accent">Active</Badge>}
             {!provider.enabled && <Badge>Disabled</Badge>}
           </div>
-          <div className="overflow-x-auto">
+          <div {...scrollRegion(`Capabilities of ${provider.display_name}`)}>
             <table className="w-full min-w-[28rem] text-left text-xs">
               <caption className="sr-only">Capabilities of {provider.display_name}</caption>
               <thead>

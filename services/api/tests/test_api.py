@@ -89,7 +89,7 @@ def test_system_info_reports_mock_mode_and_safety(client: TestClient) -> None:
     data = body["data"]
     assert data["data_mode"] == "MOCK"
     assert data["active_provider"] == "mock"
-    assert data["phase"] == "PHASE_03A"
+    assert data["phase"] == "PHASE_04"
     assert data["timezone"] == "Africa/Kampala"
     assert data["default_pair"] == {"asset": "USDT", "fiat": "UGX"}
     assert data["authentication"] == "not_implemented"
@@ -231,6 +231,16 @@ def test_security_headers(client: TestClient) -> None:
     assert "server" not in {k.lower() for k in headers} or "uvicorn" not in headers.get(
         "server", ""
     )
+
+
+def test_large_responses_are_compressed_and_keep_their_headers(client: TestClient) -> None:
+    response = client.get(f"{V1}/providers", headers={"Accept-Encoding": "gzip"})
+    assert response.headers["Content-Encoding"] == "gzip"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Request-ID"]
+    assert response.json()["data"]  # transparently decoded
+    small = client.get("/health", headers={"Accept-Encoding": "gzip"})
+    assert "Content-Encoding" not in small.headers  # below 1 KB: not worth compressing
 
 
 def test_cors_allows_configured_origin_only(client: TestClient) -> None:

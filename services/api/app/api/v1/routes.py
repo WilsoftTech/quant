@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 from anyio import to_thread
 from fastapi import APIRouter, Path, Query
@@ -20,8 +21,10 @@ from app.api.deps import Container
 from app.core.config import APP_VERSION, CURRENT_PHASE
 from app.core.errors import AppError, ErrorCode, ErrorResponse
 from app.domain.market import TradeDirection
+from app.domain.market_analytics import Bucket, market_analytics, spread_series
 from app.domain.profitability import P2PRole, ResolvedCosts
 from app.domain.provider import ProviderHealth
+from app.schemas.analytics import AggregateHistory, AnalyticsSummary
 from app.schemas.common import ApiResponse, envelope
 from app.schemas.costs import CostProfileOverview, CostSimulationView, TariffDetail
 from app.schemas.ingestion import (
@@ -124,7 +127,7 @@ async def system_info(container: Container) -> ApiResponse[SystemInfo]:
     active = container.registry.active()
     reserved = [
         ("telegram_alerts", "PHASE_05"),
-        ("coingecko", "PHASE_04"),
+        ("coingecko", "DEFERRED"),  # optional in Phase 04; deferred by the operator
         ("ai_intelligence", "PHASE_08"),
         ("merchant_automation", "PHASE_09"),
     ]
@@ -258,6 +261,107 @@ async def get_market_history(
         points=[history_point_view(p) for p in points],
     )
     return envelope(history, data_mode=provider.data_mode)
+
+
+def _bucket_origin(container: Container) -> datetime:
+    """Midnight in the operator's time zone: day buckets then start at local midnight."""
+
+    return datetime(2000, 1, 1, tzinfo=ZoneInfo(container.settings.app_timezone))
+
+
+@router.get(
+    "/markets/history/aggregate",
+    response_model=ApiResponse[AggregateHistory],
+    tags=["markets"],
+    summary="Bucketed buy and sell prices of a rail pair with their gross spread, oldest first",
+    responses=_STORAGE_ERRORS,
+)
+async def get_aggregate_history(
+    container: Container,
+    buy_method: PaymentMethodId,
+    sell_method: PaymentMethodId,
+    bucket: Bucket = Bucket.HOUR,
+    hours: Annotated[int, Query(ge=1, le=Bucket.DAY.max_hours)] = 24,
+) -> ApiResponse[AggregateHistory]:
+    if hours > bucket.max_hours:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            f"{bucket.value} buckets cover at most {bucket.max_hours} hours.",
+            status_code=422,
+        )
+    repository = _repository(container)
+    pair = configured_pairs(container.settings)[0]
+    provider = container.registry.active()
+    since = container.ingestion.now() - timedelta(hours=hours)
+    rows = await _read(
+        lambda: repository.bucketed_history(
+            provider_id=provider.provider_id,
+            pair=pair,
+            payment_method_ids=sorted({buy_method, sell_method}),
+            since=since,
+            span=bucket.span,
+            origin=_bucket_origin(container),
+        )
+    )
+    buckets = spread_series(rows, buy_method=buy_method, sell_method=sell_method)
+    history = AggregateHistory(
+        pair=pair,
+        provider_id=provider.provider_id,
+        data_mode=provider.data_mode,
+        bucket=bucket,
+        hours=hours,
+        buy_method=buy_method,
+        sell_method=sell_method,
+        latest_bucket=buckets[-1].start if buckets else None,
+        buckets=buckets,
+    )
+    return envelope(history, data_mode=provider.data_mode)
+
+
+@router.get(
+    "/analytics/summary",
+    response_model=ApiResponse[AnalyticsSummary],
+    tags=["analytics"],
+    summary="Gross spread statistics, best hours, rail comparison and uptime over N days",
+    responses=_STORAGE_ERRORS,
+)
+async def get_analytics_summary(
+    container: Container, days: Annotated[int, Query(ge=1, le=30)] = 7
+) -> ApiResponse[AnalyticsSummary]:
+    repository = _repository(container)
+    pair = configured_pairs(container.settings)[0]
+    provider = container.registry.active()
+    methods = container.ingestion.config.payment_method_ids
+    now = container.ingestion.now()
+    since = now - timedelta(days=days)
+
+    hourly, alerts = await _read(
+        lambda: (
+            repository.bucketed_history(
+                provider_id=provider.provider_id,
+                pair=pair,
+                payment_method_ids=methods,
+                since=since,
+                span=Bucket.HOUR.span,
+                origin=_bucket_origin(container),
+            ),
+            repository.alerts_opened_since(provider.provider_id, since),
+        )
+    )
+    timezone = container.settings.app_timezone
+    stats = market_analytics(hourly, methods=methods, alerts_opened=alerts, timezone=timezone)
+    summary = AnalyticsSummary(
+        pair=pair,
+        provider_id=provider.provider_id,
+        data_mode=provider.data_mode,
+        days=days,
+        timezone=timezone,
+        generated_at=now,
+        rails=list(stats.rails),
+        pairs=list(stats.pairs),
+        uptime=list(stats.uptime),
+    )
+    return envelope(summary, data_mode=provider.data_mode)
 
 
 @router.get(

@@ -1,4 +1,8 @@
 import type {
+  AggregateHistory,
+  AnalyticsSummary,
+  SeriesBucket,
+  SpreadBucket,
   CostProfileOverview,
   CostSimulationView,
   TariffDetail,
@@ -526,4 +530,117 @@ export function simulation(overrides: Partial<CostSimulationView> = {}): ApiEnve
     },
     meta: meta(),
   };
+}
+
+// --- Phase 04 -------------------------------------------------------------------------------
+
+export function seriesBucket(
+  direction: SeriesBucket["direction"],
+  start: string,
+  best: string | null,
+  overrides: Partial<SeriesBucket> = {},
+): SeriesBucket {
+  return {
+    payment_method_id: "MTNMobileMoney",
+    direction,
+    start,
+    samples: 5,
+    failed: best === null ? 5 : 0,
+    best_min: best,
+    best_max: best,
+    best_avg: best,
+    liquidity_avg: best === null ? null : "1095.78000000",
+    ...overrides,
+  };
+}
+
+export function spreadBucket(start: string, buy: string | null, sell: string | null, spread: string | null): SpreadBucket {
+  return {
+    start,
+    buy: seriesBucket("USER_BUYS_ASSET", start, buy),
+    sell: seriesBucket("USER_SELLS_ASSET", start, sell),
+    spread,
+    spread_ratio: spread === null ? null : "0.0067238581",
+  };
+}
+
+export function aggregateHistory(overrides: Partial<AggregateHistory> = {}): ApiEnvelope<AggregateHistory> {
+  const buckets = overrides.buckets ?? [
+    spreadBucket("2026-12-20T10:00:00Z", "4313.00000000", "4342.00000000", "29.00000000"),
+    spreadBucket("2026-12-20T10:05:00Z", "4320.00000000", null, null),
+    spreadBucket("2026-12-20T10:10:00Z", "4350.00000000", "4340.00000000", "-10.00000000"),
+  ];
+  const data: AggregateHistory = {
+    pair: { asset: "USDT", fiat: "UGX" },
+    provider_id: "binance",
+    data_mode: "LIVE",
+    bucket: "5m",
+    hours: 24,
+    buy_method: "MTNMobileMoney",
+    sell_method: "MTNMobileMoney",
+    latest_bucket: buckets.at(-1)?.start ?? null,
+    buckets,
+    ...overrides,
+  };
+  return { data, meta: meta(data.data_mode) };
+}
+
+/** The URL suffix MarketCharts requests for a range (stubFetch routes by suffix). */
+export function aggregateQuery(bucket = "5m", hours = 24, buy = "MTNMobileMoney", sell = "MTNMobileMoney") {
+  return `/markets/history/aggregate?buy_method=${buy}&sell_method=${sell}&bucket=${bucket}&hours=${hours}`;
+}
+
+export function analyticsSummary(overrides: Partial<AnalyticsSummary> = {}): ApiEnvelope<AnalyticsSummary> {
+  const data: AnalyticsSummary = {
+    pair: { asset: "USDT", fiat: "UGX" },
+    provider_id: "binance",
+    data_mode: "LIVE",
+    days: 7,
+    timezone: "Africa/Kampala",
+    generated_at: "2026-12-20T10:11:03Z",
+    rails: [
+      {
+        payment_method_id: "MTNMobileMoney",
+        direction: "USER_BUYS_ASSET",
+        samples: 1000,
+        failed: 20,
+        uptime_ratio: "0.98",
+        best_avg: "4313.50000000",
+        liquidity_avg: "1095.78000000",
+      },
+      {
+        payment_method_id: "MTNMobileMoney",
+        direction: "USER_SELLS_ASSET",
+        samples: 1000,
+        failed: 0,
+        uptime_ratio: "1",
+        best_avg: "4340.25000000",
+        liquidity_avg: "980.10000000",
+      },
+    ],
+    pairs: [
+      {
+        buy_method: "MTNMobileMoney",
+        sell_method: "MTNMobileMoney",
+        hours: 48,
+        positive_hours: 30,
+        spread_avg: "26.75000000",
+        spread_max: "61.00000000",
+        daily: [
+          { day: "2026-12-19", hours: 24, spread_min: "-12.00000000", spread_avg: "20.50000000", spread_max: "55.00000000", positive_hours: 14 },
+          { day: "2026-12-20", hours: 24, spread_min: "2.00000000", spread_avg: "33.00000000", spread_max: "61.00000000", positive_hours: 16 },
+        ],
+        by_hour: [
+          { hour: 9, days: 2, spread_avg: "41.00000000" },
+          { hour: 14, days: 2, spread_avg: "-3.50000000" },
+        ],
+      },
+    ],
+    uptime: [
+      { day: "2026-12-19", samples: 1000, failed: 20, uptime_ratio: "0.98", alerts_opened: 1 },
+      { day: "2026-12-20", samples: 1000, failed: 0, uptime_ratio: "1", alerts_opened: 0 },
+    ],
+    ...overrides,
+  };
+  return { data, meta: meta(data.data_mode) };
 }

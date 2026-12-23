@@ -11,7 +11,7 @@ Code: `services/api/app/domain/precision.py`, `money.py`, `calculations.py`, `da
 | Floats are banned | `to_decimal()` raises `FloatNotAllowedError` for `float`. Pydantic domain models reject floats (`ExactDecimal`). Provider JSON is parsed with `parse_float=Decimal`. |
 | Non-finite values | NaN and ±Infinity are rejected everywhere. |
 | JSON output | Pydantic serializes `Decimal` as a **string** (e.g. `"4313.98"`). Clients must not `parseFloat` authoritative values. |
-| Frontend | Treats financial values as strings. Any future arithmetic in the browser is display-only, never authoritative. |
+| Frontend | Treats financial values as strings and formats them with string arithmetic (`lib/format.ts`, `lib/decimal.ts`). One exception: `lib/charts/adapter.ts` converts to `number` only to plot a chart, and nothing it produces is displayed as a figure or fed back into a calculation ([ADR 0013](../decisions/0013-chart-library-lightweight-charts.md)). A test fails if any other module calls `parseFloat`, `Number`, `parseInt` or `toFixed`. |
 
 ## 2. Arithmetic context
 

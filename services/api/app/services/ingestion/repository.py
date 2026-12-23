@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Final
 
-from sqlalchemy import CursorResult, Result, Select, delete, select, text, update
+from sqlalchemy import CursorResult, Result, Select, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import InstrumentedAttribute
 
@@ -32,6 +32,7 @@ from app.domain.ingestion import (
     SnapshotStatus,
 )
 from app.domain.market import TradeDirection, TradingPair
+from app.domain.market_analytics import SeriesBucket, average
 
 #: Rows deleted per retention statement: keeps each transaction short.
 RETENTION_BATCH_SIZE: Final = 5000
@@ -192,6 +193,73 @@ class IngestionRepository:
             )
             for row in reversed(rows)
         ]
+
+    def bucketed_history(
+        self,
+        *,
+        provider_id: str,
+        pair: TradingPair,
+        payment_method_ids: Sequence[str],
+        since: datetime,
+        span: timedelta,
+        origin: datetime,
+    ) -> list[SeriesBucket]:
+        """Per-bucket aggregates of every series of ``payment_method_ids``, oldest first.
+
+        Aggregated in SQL over NUMERIC columns, so the rows never leave the database. Buckets
+        start at ``origin`` plus a whole number of ``span`` (``date_bin``). Failed attempts count
+        as samples and carry no price; empty buckets are absent.
+        """
+
+        if not payment_method_ids:
+            return []
+        start = func.date_bin(span, MarketSnapshot.observed_at, origin).label("start")
+        ok = MarketSnapshot.status == SnapshotStatus.OK.value
+        statement = (
+            select(
+                MarketSnapshot.payment_method_id,
+                MarketSnapshot.direction,
+                start,
+                func.count().label("samples"),
+                func.count().filter(~ok).label("failed"),
+                func.min(MarketSnapshot.best_price).label("best_min"),
+                func.max(MarketSnapshot.best_price).label("best_max"),
+                func.avg(MarketSnapshot.best_price).label("best_avg"),
+                func.avg(MarketSnapshot.total_available_quantity).label("liquidity_avg"),
+            )
+            .where(
+                MarketSnapshot.provider_id == provider_id,
+                MarketSnapshot.asset_code == pair.asset,
+                MarketSnapshot.fiat_code == pair.fiat,
+                MarketSnapshot.payment_method_id.in_(list(payment_method_ids)),
+                MarketSnapshot.observed_at >= since,
+            )
+            .group_by(MarketSnapshot.payment_method_id, MarketSnapshot.direction, start)
+            .order_by(start, MarketSnapshot.payment_method_id, MarketSnapshot.direction)
+        )
+        with self._db.transaction() as session:
+            rows = session.execute(statement).all()
+        return [
+            SeriesBucket(
+                payment_method_id=row.payment_method_id,
+                direction=TradeDirection(row.direction),
+                start=row.start,
+                samples=row.samples,
+                failed=row.failed,
+                best_min=row.best_min,
+                best_max=row.best_max,
+                best_avg=average(row.best_avg),
+                liquidity_avg=average(row.liquidity_avg),
+            )
+            for row in rows
+        ]
+
+    def alerts_opened_since(self, provider_id: str, since: datetime) -> list[datetime]:
+        statement = select(ProviderAlert.opened_at).where(
+            ProviderAlert.provider_id == provider_id, ProviderAlert.opened_at >= since
+        )
+        with self._db.transaction() as session:
+            return list(session.execute(statement).scalars())
 
     # --- alerts ------------------------------------------------------------------------
     def open_alerts(self, provider_id: str) -> list[StoredAlert]:

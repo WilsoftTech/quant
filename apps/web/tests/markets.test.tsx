@@ -4,7 +4,19 @@ import { describe, expect, it } from "vitest";
 import { MarketsView } from "@/features/markets/markets-view";
 import { createApiClient } from "@/lib/api/client";
 
-import { ingestionStatus, latestSnapshots, markets, snapshot, stubFetch } from "./fixtures";
+import {
+  advertisement,
+  aggregateHistory,
+  aggregateQuery,
+  ingestionStatus,
+  latestSnapshots,
+  markets,
+  merchantSummary,
+  snapshot,
+  spreadBucket,
+  stubFetch,
+} from "./fixtures";
+import { charts } from "./mocks/lightweight-charts";
 
 type Routes = Record<string, { status?: number; body: unknown }>;
 
@@ -119,5 +131,118 @@ describe("Markets: advertisement feed", () => {
     render(<MarketsView client={client} />);
     const alerts = await screen.findAllByRole("alert");
     expect(alerts[0]).toHaveTextContent(/could not be reached/);
+  });
+});
+
+describe("Markets: ad filters and sorting", () => {
+  const feed = (ads = snapshot("USER_BUYS_ASSET").advertisements) => ({
+    "/ingestion/status": { body: ingestionStatus() },
+    "/markets/snapshots/latest": { body: latestSnapshots(snapshot("USER_BUYS_ASSET", { advertisements: ads })) },
+  });
+
+  it("filters merchants and a minimum size, and says how many ads are hidden", async () => {
+    renderMarkets(feed());
+    const buy = await screen.findByRole("article", { name: "Buy USDT via MTNMobileMoney" });
+    fireEvent.click(screen.getByLabelText("Merchants only"));
+    expect(within(buy).getAllByRole("row")).toHaveLength(1 + 1);
+    expect(within(buy).getByText("6 hidden by filters")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Merchants only"));
+    fireEvent.change(screen.getByLabelText("Minimum available"), { target: { value: "156.55" } });
+    expect(within(buy).getByText("No advertisement matches the filters.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Minimum available"), { target: { value: "1e5" } });
+    expect(screen.getByText(/Enter the minimum as a plain number/)).toHaveAttribute("role", "alert");
+    expect(within(buy).getAllByRole("row")).toHaveLength(1 + 5); // an invalid minimum is ignored
+  });
+
+  it("sorts by size and completion with exact decimal comparison", async () => {
+    const ads = [
+      { ...advertisement(1, "4313.00"), available_quantity: "9.999999999999999999", month_completion_ratio: "0.95" },
+      { ...advertisement(2, "4314.00"), available_quantity: "10", month_completion_ratio: "0.99" },
+      { ...advertisement(3, "4315.00"), available_quantity: "2", month_completion_ratio: null },
+    ];
+    renderMarkets(feed(ads));
+    const buy = await screen.findByRole("article", { name: "Buy USDT via MTNMobileMoney" });
+    const ranks = () => within(buy).getAllByRole("row").slice(1).map((row) => (row as HTMLTableRowElement).cells[0].textContent);
+    expect(ranks()).toEqual(["1", "2", "3"]);
+    fireEvent.change(screen.getByLabelText("Sort by"), { target: { value: "available" } });
+    expect(ranks()).toEqual(["2", "1", "3"]);
+    fireEvent.change(screen.getByLabelText("Sort by"), { target: { value: "completion" } });
+    expect(ranks()).toEqual(["2", "1", "3"]); // unknown completion sorts last
+  });
+
+  it("shows the merchant grade when scores are stored", async () => {
+    renderMarkets({ ...feed(), "/merchants": { body: { data: [merchantSummary()], meta: {} } } });
+    const buy = await screen.findByRole("article", { name: "Buy USDT via MTNMobileMoney" });
+    expect((await within(buy).findAllByText("A")).length).toBeGreaterThan(0);
+  });
+});
+
+describe("Markets: history charts", () => {
+  it("plots buy, sell, spread and liquidity with gaps and a TradingView attribution", async () => {
+    renderMarkets({
+      "/ingestion/status": { body: ingestionStatus() },
+      "/markets/snapshots/latest": { body: latestSnapshots() },
+      [aggregateQuery()]: { body: aggregateHistory() },
+    });
+    expect(await screen.findByRole("figure", { name: /Average best buy and sell price, MTN Mobile Money/ })).toBeInTheDocument();
+    expect(charts).toHaveLength(3);
+    expect(charts.every((c) => (c.options.layout as { attributionLogo: boolean }).attributionLogo)).toBe(true);
+    const [prices, spread, liquidity] = charts;
+    const sell = prices.series.find((s) => s.options.lineStyle === 2);
+    expect(sell?.data).toHaveLength(3);
+    expect(sell?.data[1]).not.toHaveProperty("value"); // the missing sell price is a gap
+    expect(spread.series[0].kind).toBe("Histogram");
+    expect(spread.series[0].data.map((p) => (p as { color?: string }).color)).toEqual(["#22c55e", undefined, "#f05656"]);
+    expect(liquidity.series).toHaveLength(2);
+    expect(screen.getByText(/gross spread/)).toHaveTextContent("-10.00 UGX");
+    expect(screen.getByRole("link", { name: /TradingView Lightweight Charts/ })).toHaveAttribute("href", "https://www.tradingview.com/");
+  });
+
+  it("offers the same data as a table and changes range on request", async () => {
+    const spy: string[] = [];
+    const stub = stubFetch({
+      "/markets/supported": { body: markets("LIVE") },
+      "/ingestion/status": { body: ingestionStatus() },
+      "/markets/snapshots/latest": { body: latestSnapshots() },
+      [aggregateQuery()]: { body: aggregateHistory() },
+      [aggregateQuery("1h", 168)]: { body: aggregateHistory({ bucket: "1h", hours: 168, buckets: [] }) },
+    });
+    const client = createApiClient("http://localhost:8000/api/v1", ((input: RequestInfo | URL, init?: RequestInit) => {
+      spy.push(String(input));
+      return stub(input, init);
+    }) as typeof fetch);
+    render(<MarketsView client={client} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show data table" }));
+    const table = screen.getByRole("table", { name: "Bucketed history, newest first" });
+    expect(within(table).getAllByRole("row")).toHaveLength(1 + 3);
+    expect(within(table).getByText("29.00")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "7 d" }));
+    expect(screen.getByRole("button", { name: "7 d" })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByText("No history for this range")).toBeInTheDocument();
+    expect(spy.some((url) => url.includes("bucket=1h&hours=168"))).toBe(true);
+  });
+
+  it("marks history whose newest bucket is old as stale", async () => {
+    const old = aggregateHistory({ buckets: [spreadBucket("2020-01-01T00:00:00Z", "4313", "4342", "29")] });
+    renderMarkets({
+      "/ingestion/status": { body: ingestionStatus() },
+      "/markets/snapshots/latest": { body: latestSnapshots() },
+      [aggregateQuery()]: { body: old },
+    });
+    expect(await screen.findByText(/Stale: polling has not stored data recently/)).toBeInTheDocument();
+  });
+
+  it("explains a missing database instead of drawing empty charts", async () => {
+    renderMarkets({
+      "/ingestion/status": { body: ingestionStatus() },
+      "/markets/snapshots/latest": { body: latestSnapshots() },
+      [aggregateQuery()]: {
+        status: 503,
+        body: { error: { code: "SERVICE_UNAVAILABLE", message: "Snapshot storage is not configured (DATABASE_URL is not set).", request_id: "r" } },
+      },
+    });
+    expect(await screen.findByText(/Snapshot storage is not configured/)).toBeInTheDocument();
+    expect(charts).toHaveLength(0);
   });
 });

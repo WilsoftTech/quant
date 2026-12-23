@@ -5,10 +5,14 @@ import { useCallback, useMemo, useState } from "react";
 
 import { Badge, DataModeBadge, FreshnessBadge, type Tone } from "@/components/ui/badge";
 import { Panel, Stat } from "@/components/ui/panel";
+import { scrollRegion } from "@/components/ui/scroll-region";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
+import { MarketCharts } from "@/features/markets/market-charts";
+import { GRADE_TONE } from "@/features/opportunities/opportunities-view";
 import { MarketList } from "@/features/overview/overview-view";
 import { useApiResource } from "@/hooks/use-api-resource";
 import { apiClient, type ApiClient } from "@/lib/api/client";
+import { compareDecimal } from "@/lib/decimal";
 import { formatDateTime, formatDecimal, formatRatioAsPercent, humanize } from "@/lib/format";
 import type {
   AdvertisementView,
@@ -16,12 +20,15 @@ import type {
   CycleOutcome,
   IngestionStatus,
   LatestSnapshot,
+  MerchantScore,
   TradeDirection,
 } from "@/types/api";
 
 /** The feed is served from API memory, so polling it is cheap and never hits the provider. */
 const FEED_REFRESH_MS = 15_000;
 const MARKETS_REFRESH_MS = 60_000;
+/** Scores come from stored history (database), so they refresh slowly. */
+const MERCHANTS_REFRESH_MS = 300_000;
 const COLLAPSED_ROWS = 5;
 
 interface FeedData {
@@ -55,8 +62,18 @@ export function MarketsView({ client = apiClient }: { client?: ApiClient }) {
     async (signal: AbortSignal) => (await client.supportedMarkets({ signal })).data,
     [client],
   );
+  const merchantsLoader = useCallback(
+    async (signal: AbortSignal) => (await client.merchants({ signal })).data,
+    [client],
+  );
   const feed = useApiResource(feedLoader, { intervalMs: FEED_REFRESH_MS });
   const markets = useApiResource(marketsLoader, { intervalMs: MARKETS_REFRESH_MS });
+  // Optional: without storage there are no scores, and the tables say so.
+  const merchants = useApiResource(merchantsLoader, { intervalMs: MERCHANTS_REFRESH_MS });
+  const scores = useMemo(
+    () => new Map((merchants.data ?? []).map((m) => [m.advertiser_key, m.score] as const)),
+    [merchants.data],
+  );
 
   const methodNames = useMemo(() => {
     const names = new Map<string, string>();
@@ -126,8 +143,20 @@ export function MarketsView({ client = apiClient }: { client?: ApiClient }) {
         </Panel>
       </div>
 
+      {markets.data && (
+        <MarketCharts
+          client={client}
+          methods={[...methodNames.keys()]}
+          methodName={(id) => methodNames.get(id) ?? id}
+        />
+      )}
+
       {feed.data && feed.data.status.enabled && (
-        <AdvertisementFeed snapshots={feed.data.snapshots} methodNames={methodNames} />
+        <AdvertisementFeed
+          snapshots={feed.data.snapshots}
+          methodNames={methodNames}
+          scores={merchants.data ? scores : null}
+        />
       )}
 
       <p className="text-right text-[11px] text-fg-subtle">
@@ -222,26 +251,132 @@ function AlertList({ alerts }: { alerts: AlertView[] }) {
   );
 }
 
+/** Anchor of a payment method's ad tables, so other pages can link to the underlying slice. */
+export const sliceAnchor = (method: string) => `slice-${method}`;
+
+export type AdSort = "rank" | "available" | "completion" | "orders";
+
+export interface AdFilters {
+  merchantsOnly: boolean;
+  /** Minimum available quantity in the asset, as typed (a decimal string), or "". */
+  minAvailable: string;
+  sort: AdSort;
+}
+
+const DEFAULT_FILTERS: AdFilters = { merchantsOnly: false, minAvailable: "", sort: "rank" };
+const AMOUNT = /^\d{1,12}(\.\d{1,8})?$/;
+
+/** Largest first; a missing value always sorts last. */
+function descending(a: string | null, b: string | null): number {
+  if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
+  return compareDecimal(b, a);
+}
+
+/** Filter and sort a slice's ads with string decimals only (never a binary float). */
+export function applyAdFilters(ads: AdvertisementView[], filters: AdFilters): AdvertisementView[] {
+  const minimum = AMOUNT.test(filters.minAvailable) ? filters.minAvailable : null;
+  const kept = ads.filter(
+    (ad) =>
+      (!filters.merchantsOnly || ad.is_merchant) &&
+      (minimum === null || compareDecimal(ad.available_quantity, minimum) >= 0),
+  );
+  const order: Record<AdSort, (a: AdvertisementView, b: AdvertisementView) => number> = {
+    rank: (a, b) => a.rank - b.rank,
+    available: (a, b) => descending(a.available_quantity, b.available_quantity) || a.rank - b.rank,
+    completion: (a, b) =>
+      descending(a.month_completion_ratio, b.month_completion_ratio) || a.rank - b.rank,
+    orders: (a, b) => (b.month_order_count ?? -1) - (a.month_order_count ?? -1) || a.rank - b.rank,
+  };
+  return [...kept].sort(order[filters.sort]);
+}
+
 function AdvertisementFeed({
   snapshots,
   methodNames,
+  scores,
 }: {
   snapshots: LatestSnapshot[];
   methodNames: Map<string, string>;
+  scores: Map<string, MerchantScore> | null;
 }) {
-  const methods = [...new Set(snapshots.map((s) => s.payment_method_id))];
-  if (methods.length === 0) {
+  const [filters, setFilters] = useState<AdFilters>(DEFAULT_FILTERS);
+  const [methodFilter, setMethodFilter] = useState<string>("all");
+  const allMethods = [...new Set(snapshots.map((s) => s.payment_method_id))];
+  const methods = methodFilter === "all" ? allMethods : allMethods.filter((m) => m === methodFilter);
+  const invalidMinimum = filters.minAvailable !== "" && !AMOUNT.test(filters.minAvailable);
+  if (allMethods.length === 0) {
     return (
       <Panel title="Advertisement feed">
         <EmptyState title="Waiting for the first cycle">No market slices have been polled yet.</EmptyState>
       </Panel>
     );
   }
+  const control =
+    "h-9 rounded-md border border-border bg-surface px-2.5 text-sm text-fg focus-visible:border-border-strong";
   return (
     <section aria-label="Advertisement feed" className="space-y-4">
+      <form
+        role="search"
+        aria-label="Filter advertisements"
+        onSubmit={(event) => event.preventDefault()}
+        className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-surface px-4 py-3"
+      >
+        <label className="space-y-1 text-[11px] font-medium text-fg-muted">
+          <span className="block">Payment method</span>
+          <select className={control} value={methodFilter} onChange={(e) => setMethodFilter(e.target.value)}>
+            <option value="all">All</option>
+            {allMethods.map((m) => (
+              <option key={m} value={m}>
+                {methodNames.get(m) ?? m}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="space-y-1 text-[11px] font-medium text-fg-muted">
+          <span className="block">Sort by</span>
+          <select
+            className={control}
+            value={filters.sort}
+            onChange={(e) => setFilters((f) => ({ ...f, sort: e.target.value as AdSort }))}
+          >
+            <option value="rank">Best price</option>
+            <option value="available">Most available</option>
+            <option value="completion">Highest completion</option>
+            <option value="orders">Most orders (30 d)</option>
+          </select>
+        </label>
+        <label className="space-y-1 text-[11px] font-medium text-fg-muted">
+          <span className="block">Minimum available</span>
+          <input
+            className={`${control} figure w-32`}
+            inputMode="decimal"
+            autoComplete="off"
+            placeholder="e.g. 100"
+            value={filters.minAvailable}
+            aria-invalid={invalidMinimum || undefined}
+            aria-describedby={invalidMinimum ? "ad-filter-error" : undefined}
+            onChange={(e) => setFilters((f) => ({ ...f, minAvailable: e.target.value.trim() }))}
+          />
+        </label>
+        <label className="flex h-9 items-center gap-2 text-sm text-fg-muted">
+          <input
+            type="checkbox"
+            className="size-4 accent-accent"
+            checked={filters.merchantsOnly}
+            onChange={(e) => setFilters((f) => ({ ...f, merchantsOnly: e.target.checked }))}
+          />
+          Merchants only
+        </label>
+        {invalidMinimum && (
+          <p id="ad-filter-error" role="alert" className="w-full text-xs text-negative">
+            Enter the minimum as a plain number, for example 100 or 12.5. It is ignored until then.
+          </p>
+        )}
+      </form>
       {methods.map((method) => (
         <Panel
           key={method}
+          id={sliceAnchor(method)}
           title={methodNames.get(method) ?? method}
           description={`Top advertisements filtered by ${method}`}
         >
@@ -251,7 +386,14 @@ function AdvertisementFeed({
                 (s) => s.payment_method_id === method && s.direction === direction,
               );
               return snapshot ? (
-                <SliceCard key={direction} snapshot={snapshot} title={title} hint={hint} />
+                <SliceCard
+                  key={direction}
+                  snapshot={snapshot}
+                  title={title}
+                  hint={hint}
+                  filters={filters}
+                  scores={scores}
+                />
               ) : null;
             })}
           </div>
@@ -259,16 +401,31 @@ function AdvertisementFeed({
       ))}
       <p className="text-[11px] text-fg-subtle">
         * Per-order limits are shown in the asset. Binance does not document their unit; it is
-        inferred from observed data and marked unverified.
+        inferred from observed data and marked unverified.{" "}
+        {scores === null && "Merchant scores need stored history and are not available."}
       </p>
     </section>
   );
 }
 
-function SliceCard({ snapshot, title, hint }: { snapshot: LatestSnapshot; title: string; hint: string }) {
+function SliceCard({
+  snapshot,
+  title,
+  hint,
+  filters,
+  scores,
+}: {
+  snapshot: LatestSnapshot;
+  title: string;
+  hint: string;
+  filters: AdFilters;
+  scores: Map<string, MerchantScore> | null;
+}) {
   const [expanded, setExpanded] = useState(false);
   const { pair, summary } = snapshot;
-  const ads = expanded ? snapshot.advertisements : snapshot.advertisements.slice(0, COLLAPSED_ROWS);
+  const filtered = applyAdFilters(snapshot.advertisements, filters);
+  const ads = expanded ? filtered : filtered.slice(0, COLLAPSED_ROWS);
+  const hidden = snapshot.advertisements.length - filtered.length;
   const heading = `${title} ${pair.asset}`;
   return (
     <article aria-label={`${heading} via ${snapshot.payment_method_id}`} className="min-w-0 space-y-3">
@@ -315,10 +472,11 @@ function SliceCard({ snapshot, title, hint }: { snapshot: LatestSnapshot; title:
       )}
 
       {ads.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[34rem] text-left text-xs">
+        <div {...scrollRegion(`${heading} advertisements via ${snapshot.payment_method_id}`)}>
+          <table className="w-full min-w-[38rem] text-left text-xs">
             <caption className="sr-only">
-              {heading} advertisements via {snapshot.payment_method_id}, best price first
+              {heading} advertisements via {snapshot.payment_method_id}
+              {filters.sort === "rank" ? ", best price first" : ""}
             </caption>
             <thead>
               <tr className="border-b border-border text-[10.5px] uppercase tracking-wider text-fg-subtle">
@@ -327,28 +485,36 @@ function SliceCard({ snapshot, title, hint }: { snapshot: LatestSnapshot; title:
                 <th scope="col" className="py-1.5 pr-2 text-right font-medium">Available</th>
                 <th scope="col" className="py-1.5 pr-2 text-right font-medium">Limits*</th>
                 <th scope="col" className="py-1.5 pr-2 font-medium">Advertiser</th>
+                <th scope="col" className="py-1.5 pr-2 font-medium">Score</th>
                 <th scope="col" className="py-1.5 pr-2 text-right font-medium">Completion</th>
-                <th scope="col" className="py-1.5 text-right font-medium">Orders 30d</th>
+                <th scope="col" className="py-1.5 pr-2 text-right font-medium">Orders 30d</th>
+                <th scope="col" className="py-1.5 text-right font-medium">Window</th>
               </tr>
             </thead>
             <tbody>
               {ads.map((ad) => (
-                <AdRow key={ad.advertisement_id} ad={ad} />
+                <AdRow key={ad.advertisement_id} ad={ad} score={scores?.get(ad.advertiser_key)} />
               ))}
             </tbody>
           </table>
         </div>
       )}
-      {snapshot.advertisements.length > COLLAPSED_ROWS && (
-        <button
-          type="button"
-          onClick={() => setExpanded((value) => !value)}
-          aria-expanded={expanded}
-          className="text-xs font-medium text-accent hover:underline"
-        >
-          {expanded ? "Show top 5" : `Show all ${snapshot.advertisements.length}`}
-        </button>
+      {filtered.length === 0 && snapshot.advertisements.length > 0 && (
+        <p className="text-xs text-fg-muted">No advertisement matches the filters.</p>
       )}
+      <div className="flex flex-wrap items-center gap-3">
+        {filtered.length > COLLAPSED_ROWS && (
+          <button
+            type="button"
+            onClick={() => setExpanded((value) => !value)}
+            aria-expanded={expanded}
+            className="text-xs font-medium text-accent hover:underline"
+          >
+            {expanded ? "Show top 5" : `Show all ${filtered.length}`}
+          </button>
+        )}
+        {hidden > 0 && <span className="text-[11px] text-fg-subtle">{hidden} hidden by filters</span>}
+      </div>
       <p className="text-[11px] text-fg-subtle">
         Observed {formatDateTime(snapshot.freshness.observed_at)}
       </p>
@@ -356,7 +522,7 @@ function SliceCard({ snapshot, title, hint }: { snapshot: LatestSnapshot; title:
   );
 }
 
-function AdRow({ ad }: { ad: AdvertisementView }) {
+function AdRow({ ad, score }: { ad: AdvertisementView; score: MerchantScore | undefined }) {
   const limits = `${formatDecimal(ad.min_limit, { maxFractionDigits: 2 })} – ${formatDecimal(ad.max_limit, { maxFractionDigits: 2 })}`;
   return (
     <tr className="border-b border-border/50 last:border-0">
@@ -370,6 +536,7 @@ function AdRow({ ad }: { ad: AdvertisementView }) {
         title={ad.limit_unit_verified ? undefined : "Unit inferred, not documented by the provider"}
       >
         {limits}
+        {!ad.limit_unit_verified && <span className="sr-only"> (unit unverified)</span>}
       </td>
       <td className="py-1.5 pr-2">
         <span className="flex items-center gap-1.5">
@@ -379,8 +546,21 @@ function AdRow({ ad }: { ad: AdvertisementView }) {
           {ad.is_merchant && <Badge tone="info">Merchant</Badge>}
         </span>
       </td>
+      <td className="py-1.5 pr-2">
+        {score ? (
+          <Badge tone={GRADE_TONE[score.grade]} title={`score ${score.score}${score.low_history ? ", little history" : ""}`}>
+            {score.grade}
+            {score.low_history ? "?" : ""}
+          </Badge>
+        ) : (
+          <span className="text-fg-subtle">—</span>
+        )}
+      </td>
       <td className="figure py-1.5 pr-2 text-right">{formatRatioAsPercent(ad.month_completion_ratio)}</td>
-      <td className="figure py-1.5 text-right">{ad.month_order_count ?? "—"}</td>
+      <td className="figure py-1.5 pr-2 text-right">{ad.month_order_count ?? "—"}</td>
+      <td className="figure py-1.5 text-right text-fg-muted">
+        {ad.payment_window_minutes === null ? "—" : `${ad.payment_window_minutes} min`}
+      </td>
     </tr>
   );
 }
