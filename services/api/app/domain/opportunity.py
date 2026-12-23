@@ -6,16 +6,17 @@ An opportunity is one *cycle* on the P2P market of a single provider:
    paying fiat over rail A.
 2. **Sell leg:** the user sells the same quantity into an advertiser's BUY ad
    (``USER_SELLS_ASSET``), receiving fiat over rail B.
-3. **Cross-rail only:** the proceeds are moved back from rail B to rail A, where the cycle's
-   capital started, so the cycle can be repeated.
+3. **Settlement:** what happens to the proceeds afterwards (kept in the wallet, moved back to
+   rail A, withdrawn as cash) is stated by the operator's settlement profile, never assumed.
 
 Every number is ``Decimal`` and computed in :func:`financial_context`. Rounding happens only at
 the boundaries and always against the user (docs/architecture/FINANCIAL_PRECISION.md §4):
 fiat paid and every cost round **up**, fiat received rounds **down**, the traded quantity and
 the return ratios round **down**. Rounding can therefore only reduce profit.
 
-A cost that the cost profile does not state is UNKNOWN. Such a cycle is ``GROSS_ONLY``: it is
-never called net profitable. Nothing in this module performs I/O or places an order.
+This module finds and sizes cycles and computes **gross** figures only. Whether a net figure may
+exist, and what it is, is decided by ``app/domain/profitability.py`` alone. A cycle its gate
+blocks is ``GROSS_ONLY``. Nothing here performs I/O or places an order.
 """
 
 from __future__ import annotations
@@ -26,9 +27,8 @@ from decimal import ROUND_FLOOR, Decimal
 from enum import StrEnum
 from typing import Final
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from app.domain.costs import CostProfile, FeeSchedule
 from app.domain.currency import get_fiat_currency
 from app.domain.ingestion import AdvertisementRecord
 from app.domain.market import LimitUnit, TradeDirection, TradingPair
@@ -40,7 +40,15 @@ from app.domain.precision import (
     quantize,
     round_fiat,
 )
-from app.domain.provider import DataMode
+from app.domain.profitability import (
+    CycleFacts,
+    NetProjection,
+    ProfitGate,
+    ResolvedCosts,
+    assess_cycle,
+    cost_bounds,
+)
+from app.domain.provider import DataMode, FreshnessState
 
 #: Binance P2P quotes and trades USDT with 2 decimals (docs/architecture/FINANCIAL_PRECISION.md).
 P2P_ASSET_SCALE: Final = 2
@@ -52,13 +60,13 @@ class _Frozen(BaseModel):
 
 class OpportunityKind(StrEnum):
     SAME_RAIL = "SAME_RAIL"  # both legs settle on the same payment rail
-    CROSS_RAIL = "CROSS_RAIL"  # different rails; proceeds are moved back to the buy rail
+    CROSS_RAIL = "CROSS_RAIL"  # different rails
 
 
 class Profitability(StrEnum):
-    NET_PROFITABLE = "NET_PROFITABLE"  # every cost known, net profit above the threshold
-    GROSS_ONLY = "GROSS_ONLY"  # positive before costs, but at least one cost is UNKNOWN
-    NOT_PROFITABLE = "NOT_PROFITABLE"  # every cost known, net profit at or below the threshold
+    NET_PROFITABLE = "NET_PROFITABLE"  # the gate passed and the projected net profit is positive
+    GROSS_ONLY = "GROSS_ONLY"  # the gate blocked a net figure; its reasons are attached
+    NOT_PROFITABLE = "NOT_PROFITABLE"  # the gate passed and costs eat the whole spread
 
 
 class SizeBound(StrEnum):
@@ -71,14 +79,6 @@ class SizeBound(StrEnum):
     SEND_RAIL_LIMIT = "SEND_RAIL_LIMIT"
     RECEIVE_RAIL_LIMIT = "RECEIVE_RAIL_LIMIT"
     CAPITAL_CEILING = "CAPITAL_CEILING"
-
-
-class CostCode(StrEnum):
-    P2P_BUY_FEE = "P2P_BUY_FEE"
-    P2P_SELL_FEE = "P2P_SELL_FEE"
-    RAIL_SEND_FEE = "RAIL_SEND_FEE"
-    RAIL_RECEIVE_FEE = "RAIL_RECEIVE_FEE"
-    RAIL_TRANSFER_FEE = "RAIL_TRANSFER_FEE"
 
 
 class EvaluationWarning(StrEnum):
@@ -100,14 +100,6 @@ class Leg(_Frozen):
     counterparty: MerchantScore
 
 
-class CostLine(_Frozen):
-    code: CostCode
-    description: str
-    rail: str | None = None
-    #: Fiat, rounded up to the currency's minor units. ``None`` means UNKNOWN.
-    amount: Decimal | None
-
-
 class Evaluation(_Frozen):
     """A fully decomposed cycle. Re-evaluating the same inputs reproduces it exactly."""
 
@@ -123,19 +115,53 @@ class Evaluation(_Frozen):
     fiat_received: Decimal = Field(description="quantity * sell price, rounded down.")
     gross_profit: Decimal
     gross_spread_ratio: Decimal
-    costs: tuple[CostLine, ...]
-    total_costs: Decimal | None
-    net_profit: Decimal | None
-    net_return_ratio: Decimal | None
-    capital_required: Decimal = Field(description="Fiat paid plus the known sending fee.")
+    gate: ProfitGate
+    #: Costs, buffers and the projected net result. Present exactly when the gate passed.
+    projection: NetProjection | None
+    capital_required: Decimal = Field(description="Fiat paid, plus the sending charge if known.")
     profitability: Profitability
-    unknown_costs: tuple[str, ...]
     limits_verified: bool
     size_bound_by: tuple[SizeBound, ...]
     worst_case_minutes: int | None
     warnings: tuple[EvaluationWarning, ...]
+    #: Label and fingerprint of the approved profile and tariff versions (ResolvedCosts).
     cost_profile_version: str | None
     cost_profile_sha256: str | None
+
+    @model_validator(mode="after")
+    def _net_only_through_the_gate(self) -> Evaluation:
+        if self.gate.passed is (self.projection is None):
+            raise ValueError("a projection exists exactly when the gate passed")
+        if self.gate.passed and self.data_mode is not DataMode.LIVE:
+            raise ValueError("simulated data can never pass the gate")
+        if (self.profitability is Profitability.GROSS_ONLY) is self.gate.passed:
+            raise ValueError("a blocked cycle is GROSS_ONLY, and only a blocked one")
+        return self
+
+    @property
+    def net_profit(self) -> Decimal | None:
+        return self.projection.net_profit if self.projection else None
+
+    @property
+    def net_return_ratio(self) -> Decimal | None:
+        return self.projection.net_return_ratio if self.projection else None
+
+    @property
+    def total_costs(self) -> Decimal | None:
+        return self.projection.total_costs if self.projection else None
+
+    def withheld(self, gate: ProfitGate) -> Evaluation:
+        """This evaluation without its net figure, because ``gate`` now blocks it."""
+
+        return Evaluation.model_validate(
+            {
+                **{name: getattr(self, name) for name in type(self).model_fields},
+                "gate": gate,
+                "projection": None,
+                "profitability": Profitability.GROSS_ONLY,
+                "capital_required": self.fiat_paid,
+            }
+        )
 
     @property
     def rail_pair(self) -> tuple[str, str]:
@@ -187,31 +213,24 @@ def make_leg(
 # ----------------------------------------------------------------------------------------
 
 
-def _limit_in_asset(value: Decimal, unit: LimitUnit, price: Decimal) -> Decimal:
+def _limit_in_asset(
+    value: Decimal, unit: LimitUnit, price: Decimal, minor_units: int, side: SettlementSide
+) -> Decimal:
+    """A limit as a quantity. ``side``: RECEIVE floors a maximum, PAY raises a minimum.
+
+    Settled amounts are whole minor units, so a fiat limit between two of them binds at the
+    stricter one. Otherwise rounding the amount could step over the limit.
+    """
+
     if unit is LimitUnit.ASSET:
         return value
     with financial_context():
-        return value / price
+        return round_fiat(value, minor_units, side) / price
 
 
-def _cost(fee: FeeSchedule | None, amount: Decimal, minor_units: int) -> Decimal | None:
-    if fee is None:
-        return None
-    value = fee.fee_for(amount)
-    return None if value is None else round_fiat(value, minor_units, SettlementSide.PAY)
-
-
-def _p2p_fee(ratio: Decimal | None, value: Decimal, minor_units: int) -> Decimal | None:
-    if ratio is None:
-        return None
+def _spread_ratio(buy_price: Decimal, sell_price: Decimal) -> Decimal:
     with financial_context():
-        fee = ratio * value
-    return round_fiat(fee, minor_units, SettlementSide.PAY)
-
-
-def _floor_ratio(numerator: Decimal, denominator: Decimal) -> Decimal:
-    with financial_context():
-        return quantize(numerator / denominator, RATIO_STORAGE_SCALE, ROUND_FLOOR)
+        return quantize((sell_price - buy_price) / buy_price, RATIO_STORAGE_SCALE, ROUND_FLOOR)
 
 
 def evaluate_cycle(
@@ -221,7 +240,8 @@ def evaluate_cycle(
     pair: TradingPair,
     provider_id: str,
     data_mode: DataMode,
-    profile: CostProfile | None,
+    freshness: FreshnessState,
+    costs: ResolvedCosts,
     asset_scale: int = P2P_ASSET_SCALE,
 ) -> Evaluation | None:
     """Evaluate buying via ``buy`` and selling via ``sell``.
@@ -241,46 +261,54 @@ def evaluate_cycle(
     minor = get_fiat_currency(pair.fiat).minor_units
     buy_rail, sell_rail = buy.payment_method_id, sell.payment_method_id
     kind = OpportunityKind.SAME_RAIL if buy_rail == sell_rail else OpportunityKind.CROSS_RAIL
-    send_costs = profile.rail(buy_rail) if profile else None
-    receive_costs = profile.rail(sell_rail) if profile else None
+    approved = costs.profile_version
+    limits = cost_bounds(
+        costs, buy_rail, sell_rail, asset=pair.asset, fiat=pair.fiat, minor_units=minor
+    )
     warnings: list[EvaluationWarning] = []
+    floor, ceiling = SettlementSide.RECEIVE, SettlementSide.PAY
 
     # --- size: the largest quantity every known bound allows -------------------------------
-    bounds: list[tuple[Decimal, SizeBound]] = [
-        (buy.ad.available_quantity, SizeBound.BUY_AD_QUANTITY),
-        (sell.ad.available_quantity, SizeBound.SELL_AD_QUANTITY),
-        (_limit_in_asset(buy.ad.max_limit, buy.ad.limit_unit, buy_price), SizeBound.BUY_AD_LIMIT),
-        (
-            _limit_in_asset(sell.ad.max_limit, sell.ad.limit_unit, sell_price),
-            SizeBound.SELL_AD_LIMIT,
-        ),
-    ]
     with financial_context():
-        if send_costs and send_costs.max_send_per_transaction is not None:
-            bounds.append(
-                (send_costs.max_send_per_transaction / buy_price, SizeBound.SEND_RAIL_LIMIT)
-            )
-        else:
-            warnings.append(EvaluationWarning.SEND_RAIL_LIMIT_UNKNOWN)
-        if receive_costs and receive_costs.max_receive_per_transaction is not None:
+        bounds: list[tuple[Decimal, SizeBound]] = [
+            (buy.ad.available_quantity * limits.max_ad_share, SizeBound.BUY_AD_QUANTITY),
+            (sell.ad.available_quantity * limits.max_ad_share, SizeBound.SELL_AD_QUANTITY),
+            (
+                _limit_in_asset(buy.ad.max_limit, buy.ad.limit_unit, buy_price, minor, floor),
+                SizeBound.BUY_AD_LIMIT,
+            ),
+            (
+                _limit_in_asset(sell.ad.max_limit, sell.ad.limit_unit, sell_price, minor, floor),
+                SizeBound.SELL_AD_LIMIT,
+            ),
+        ]
+        if limits.max_payment is not None:
             bounds.append(
                 (
-                    receive_costs.max_receive_per_transaction / sell_price,
-                    SizeBound.RECEIVE_RAIL_LIMIT,
+                    round_fiat(limits.max_payment, minor, floor) / buy_price,
+                    SizeBound.CAPITAL_CEILING
+                    if limits.payment_limited_by_capital
+                    else SizeBound.SEND_RAIL_LIMIT,
                 )
             )
         else:
-            warnings.append(EvaluationWarning.RECEIVE_RAIL_LIMIT_UNKNOWN)
-        if profile and profile.capital_ceiling is not None:
-            bounds.append((profile.capital_ceiling / buy_price, SizeBound.CAPITAL_CEILING))
+            warnings += [
+                EvaluationWarning.SEND_RAIL_LIMIT_UNKNOWN,
+                EvaluationWarning.NO_CAPITAL_CEILING,
+            ]
+        if limits.max_proceeds is not None:
+            bounds.append((limits.max_proceeds / sell_price, SizeBound.RECEIVE_RAIL_LIMIT))
         else:
-            warnings.append(EvaluationWarning.NO_CAPITAL_CEILING)
+            warnings.append(EvaluationWarning.RECEIVE_RAIL_LIMIT_UNKNOWN)
     upper = min(value for value, _ in bounds)
     size_bound_by = tuple(bound for value, bound in bounds if value == upper)
     quantity = quantize(upper, asset_scale, ROUND_FLOOR)
+    sell_minimum = _limit_in_asset(
+        sell.ad.min_limit, sell.ad.limit_unit, sell_price, minor, ceiling
+    )
     minimum = max(
-        _limit_in_asset(buy.ad.min_limit, buy.ad.limit_unit, buy_price),
-        _limit_in_asset(sell.ad.min_limit, sell.ad.limit_unit, sell_price),
+        _limit_in_asset(buy.ad.min_limit, buy.ad.limit_unit, buy_price, minor, ceiling),
+        sell_minimum,
     )
     if quantity <= 0 or quantity < minimum:
         return None
@@ -288,91 +316,47 @@ def evaluate_cycle(
     # --- cash flows (conservative boundary rounding) ---------------------------------------
     with financial_context():
         fiat_paid = round_fiat(quantity * buy_price, minor, SettlementSide.PAY)
-        # Fees on the proceeds use the exact (unrounded) amount: it is never below the rounded
-        # one, so a fee can only come out higher, never lower.
-        proceeds = quantity * sell_price
-        fiat_received = round_fiat(proceeds, minor, SettlementSide.RECEIVE)
+        fiat_received = round_fiat(quantity * sell_price, minor, SettlementSide.RECEIVE)
         gross_profit = fiat_received - fiat_paid
-    gross_spread_ratio = _floor_ratio(sell_price - buy_price, buy_price)
+    gross_spread_ratio = _spread_ratio(buy_price, sell_price)
 
-    # --- costs ------------------------------------------------------------------------------
-    fees = profile.p2p_fees if profile else None
-    # A P2P fee taken in the asset is asset the user can no longer sell: valued at the sell price.
-    costs = [
-        CostLine(
-            code=CostCode.P2P_BUY_FEE,
-            description="P2P taker fee on the buy leg",
-            amount=_p2p_fee(fees.buy_taker_fee_ratio if fees else None, proceeds, minor),
+    # --- net result: only the gate may produce one -------------------------------------------
+    limits_verified = buy.ad.limit_unit_verified and sell.ad.limit_unit_verified
+    gate, projection = assess_cycle(
+        CycleFacts(
+            data_mode=data_mode,
+            freshness=freshness,
+            asset=pair.asset,
+            fiat=pair.fiat,
+            fiat_minor_units=minor,
+            asset_scale=asset_scale,
+            buy_rail=buy_rail,
+            sell_rail=sell_rail,
+            buy_price=buy_price,
+            sell_price=sell_price,
+            quantity=quantity,
+            buy_available=buy.ad.available_quantity,
+            sell_available=sell.ad.available_quantity,
+            sell_minimum=sell_minimum,
+            limits_verified=limits_verified,
+            counterparty_orders=(buy.ad.month_order_count, sell.ad.month_order_count),
         ),
-        CostLine(
-            code=CostCode.P2P_SELL_FEE,
-            description="P2P taker fee on the sell leg",
-            amount=_p2p_fee(fees.sell_taker_fee_ratio if fees else None, proceeds, minor),
-        ),
-        CostLine(
-            code=CostCode.RAIL_SEND_FEE,
-            description=f"Sending {pair.fiat} to the seller via {buy_rail}",
-            rail=buy_rail,
-            amount=_cost(send_costs.send_fee if send_costs else None, fiat_paid, minor),
-        ),
-        CostLine(
-            code=CostCode.RAIL_RECEIVE_FEE,
-            description=f"Receiving {pair.fiat} from the buyer via {sell_rail}",
-            rail=sell_rail,
-            amount=_cost(receive_costs.receive_fee if receive_costs else None, proceeds, minor),
-        ),
-    ]
-    transfer = (
-        profile.transfer(sell_rail, buy_rail)
-        if profile and kind is OpportunityKind.CROSS_RAIL
-        else None
+        costs,
     )
-    if kind is OpportunityKind.CROSS_RAIL:
-        costs.append(
-            CostLine(
-                code=CostCode.RAIL_TRANSFER_FEE,
-                description=f"Moving the proceeds from {sell_rail} back to {buy_rail}",
-                rail=f"{sell_rail}->{buy_rail}",
-                amount=_cost(transfer.fee if transfer else None, proceeds, minor),
-            )
-        )
-
-    unknown = tuple(
-        f"{line.code.value}:{line.rail}" if line.rail else line.code.value
-        for line in costs
-        if line.amount is None
-    )
-    send_fee = costs[2].amount
-    with financial_context():
-        capital = fiat_paid + (send_fee or Decimal(0))
-        if unknown:
-            total_costs = net_profit = net_return = None
-        else:
-            total_costs = sum((line.amount or Decimal(0) for line in costs), Decimal(0))
-            net_profit = gross_profit - total_costs
-            net_return = _floor_ratio(net_profit, capital)
-
-    if unknown:
+    if projection is None:
         profitability = Profitability.GROSS_ONLY
-    elif net_profit is not None and net_profit > 0:
+    elif projection.net_profit > 0:
         profitability = Profitability.NET_PROFITABLE
     else:
         profitability = Profitability.NOT_PROFITABLE
 
     # --- time ---------------------------------------------------------------------------------
-    parts: list[int | None] = [
-        buy.ad.payment_window_minutes,
-        sell.ad.payment_window_minutes,
-        send_costs.settlement_minutes if send_costs else None,
-        receive_costs.settlement_minutes if receive_costs else None,
-    ]
-    if kind is OpportunityKind.CROSS_RAIL:
-        parts.append(transfer.minutes if transfer else None)
-    worst_case_minutes = None if None in parts else sum(p for p in parts if p is not None)
+    parts = [buy.ad.payment_window_minutes, sell.ad.payment_window_minutes, limits.minutes]
+    known = [p for p in parts if p is not None]
+    worst_case_minutes = sum(known) if len(known) == len(parts) else None
     if worst_case_minutes is None:
         warnings.append(EvaluationWarning.TIME_UNKNOWN)
 
-    limits_verified = buy.ad.limit_unit_verified and sell.ad.limit_unit_verified
     if not limits_verified:
         warnings.append(EvaluationWarning.LIMIT_UNIT_UNVERIFIED)
     if buy.counterparty.low_history or sell.counterparty.low_history:
@@ -391,19 +375,18 @@ def evaluate_cycle(
         fiat_received=fiat_received,
         gross_profit=gross_profit,
         gross_spread_ratio=gross_spread_ratio,
-        costs=tuple(costs),
-        total_costs=total_costs,
-        net_profit=net_profit,
-        net_return_ratio=net_return,
-        capital_required=capital,
+        gate=gate,
+        projection=projection,
+        capital_required=projection.capital_required if projection else fiat_paid,
         profitability=profitability,
-        unknown_costs=unknown,
         limits_verified=limits_verified,
         size_bound_by=size_bound_by,
         worst_case_minutes=worst_case_minutes,
         warnings=tuple(sorted(set(warnings))),
-        cost_profile_version=profile.version if profile else None,
-        cost_profile_sha256=profile.content_sha256 if profile else None,
+        cost_profile_version=(
+            f"{approved.content.key} v{approved.version}" if approved is not None else None
+        ),
+        cost_profile_sha256=costs.fingerprint,
     )
 
 
@@ -438,7 +421,8 @@ def find_opportunities(
     pair: TradingPair,
     provider_id: str,
     data_mode: DataMode,
-    profile: CostProfile | None,
+    freshness: FreshnessState,
+    costs: ResolvedCosts,
     thresholds: Thresholds,
 ) -> dict[str, Evaluation]:
     """Every qualifying cycle across all (buy rail, sell rail) combinations, keyed by key.
@@ -460,7 +444,8 @@ def find_opportunities(
                         pair=pair,
                         provider_id=provider_id,
                         data_mode=data_mode,
-                        profile=profile,
+                        freshness=freshness,
+                        costs=costs,
                     )
                     if evaluation is not None and qualifies(evaluation, thresholds):
                         found[evaluation.key] = evaluation
@@ -474,7 +459,7 @@ def rank(evaluations: Iterable[Evaluation]) -> list[Evaluation]:
         evaluations,
         key=lambda e: (
             e.profitability is not Profitability.NET_PROFITABLE,
-            -e.ranking_value,
+            e.ranking_value.copy_negate(),  # unary minus would round to the ambient context
             e.key,
         ),
     )

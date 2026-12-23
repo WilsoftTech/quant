@@ -1,6 +1,6 @@
 # ADR 0009: Operator cost profiles as a reviewed TOML file
 
-**Date:** 2026-12-20 · **Status:** Accepted
+**Date:** 2026-12-20 · **Status:** Superseded by [ADR 0012](0012-verified-tariffs-and-profitability-gate.md) (2026-12-21)
 
 ## Context
 A spread is not a profit. Whether a cycle makes money depends on the Binance P2P fees for the operator's account, the send and receive charges of each mobile-money or bank rail, the cost of moving money between rails, per-transaction limits and settlement times. None of these values is published in a form the system can verify automatically. AGENTS.md forbids hard-coded real tariffs and invented provider capabilities: an unknown value must stay `UNKNOWN`. The API is GET-only, so costs cannot be edited through it.

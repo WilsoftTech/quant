@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
 import { MerchantsView } from "@/features/merchants/merchants-view";
 import { createApiClient } from "@/lib/api/client";
@@ -64,6 +64,46 @@ describe("Merchants", () => {
     expect(await screen.findByText("0123456789abcdef0123456789abcdef")).toBeInTheDocument();
     expect(screen.getByText("140")).toBeInTheDocument();
     expect(screen.getByText("of 7")).toBeInTheDocument();
+  });
+
+  it("keeps the table but says so when a refresh fails, and recovers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const routes: Routes = {
+        "/ingestion/status": { body: ingestionStatus() },
+        "/merchants": { body: list(merchantSummary()) },
+      };
+      renderMerchants(routes);
+      await screen.findByRole("table");
+      const good = routes["/merchants"];
+      routes["/merchants"] = { status: 503, body: {} };
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(await screen.findByText(/refresh failed, showing previous result/)).toBeInTheDocument();
+      expect(screen.getByRole("table")).toBeInTheDocument();
+      routes["/merchants"] = good;
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      await waitFor(() => expect(screen.queryByText(/refresh failed/)).not.toBeInTheDocument());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets the operator retry a history that is not stored yet", async () => {
+    const path = "/merchants/0123456789abcdef0123456789abcdef";
+    const routes: Routes = {
+      "/ingestion/status": { body: ingestionStatus() },
+      "/merchants": { body: list(merchantSummary()) },
+      [path]: {
+        status: 404,
+        body: { error: { code: "NOT_FOUND", message: "No stored observations", request_id: "r", details: null } },
+      },
+    };
+    renderMerchants(routes);
+    fireEvent.click(await screen.findByRole("button", { name: "01234567" }));
+    const retry = await screen.findByRole("button", { name: /retry|try again/i });
+    routes[path] = { body: merchantDetail() };
+    fireEvent.click(retry);
+    expect(await screen.findByText("of 7")).toBeInTheDocument();
   });
 
   it("shows an empty state before the first cycle", async () => {

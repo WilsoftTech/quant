@@ -1,4 +1,9 @@
 import type {
+  CostProfileOverview,
+  CostSimulationView,
+  TariffDetail,
+  TariffVersionView,
+  TariffView,
   AdvertisementView,
   ApiEnvelope,
   IngestionStatus,
@@ -7,6 +12,7 @@ import type {
   MerchantSummaryView,
   OpportunityEngineStatus,
   OpportunityView,
+  ProjectionLine,
   ProviderHealth,
   ProviderSummary,
   ReadinessReport,
@@ -239,14 +245,7 @@ export function opportunityEngine(
     enabled: true,
     provider_id: "binance",
     data_mode: "LIVE",
-    cost_profile: {
-      version: "2026-12-test",
-      source: "Operator test tariffs",
-      as_of: "2026-12-01",
-      content_sha256: "ab".repeat(32),
-      capital_ceiling: "1000000",
-      unknown_items: [],
-    },
+    costs: { ready_rail_pairs: 1, total_rail_pairs: 1, settlement_profile_version: 3 },
     thresholds: { min_net_profit: "0", min_net_return_ratio: "0", min_counterparty_score: "0" },
     max_per_rail_pair: 5,
     retention_days: 90,
@@ -265,6 +264,25 @@ export function opportunityEngine(
     ...overrides,
   };
   return { data, meta: meta(data.data_mode) };
+}
+
+function line(
+  code: string,
+  description: string,
+  amount: string,
+  overrides: Partial<ProjectionLine> = {},
+): ProjectionLine {
+  return {
+    kind: "CHARGE",
+    code,
+    description,
+    rail: null,
+    amount,
+    charged: amount,
+    charged_currency: "UGX",
+    tariff: null,
+    ...overrides,
+  };
 }
 
 /** A hand-checked same-rail cycle: 100 USDT bought at 4,313 and sold at 4,342. */
@@ -304,27 +322,39 @@ export function opportunity(overrides: Partial<OpportunityView> = {}): Opportuni
     fiat_received: "434200.00",
     gross_profit: "2900.00",
     gross_spread_ratio: "0.0067238580",
-    costs: [
-      { code: "P2P_BUY_FEE", description: "Binance P2P fee on the buy order", rail: null, amount: "0.00" },
-      { code: "P2P_SELL_FEE", description: "Binance P2P fee on the sell order", rail: null, amount: "0.00" },
-      { code: "RAIL_SEND_FEE", description: "Send fee on MTNMobileMoney", rail: "MTNMobileMoney", amount: "1500.00" },
-      {
-        code: "RAIL_RECEIVE_FEE",
-        description: "Receive fee on MTNMobileMoney",
-        rail: "MTNMobileMoney",
-        amount: "500.00",
-      },
-    ],
-    total_costs: "2000.00",
-    net_profit: "900.00",
-    net_return_ratio: "0.0020794824",
+    pnl_basis: "PROJECTED",
+    gate: {
+      status: "PASSED",
+      checked_on: "2026-12-20",
+      blockers: [],
+      tariffs: [{ key: "mtn-send", version: 2, content_sha256: "ab".repeat(32) }],
+    },
+    projection: {
+      basis: "PROJECTED",
+      lines: [
+        line("P2P_TAKER", "Taker fee (buy order)", "434.00", { charged: "0.10000000", charged_currency: "USDT" }),
+        line("WALLET_SEND", "Send from MTN", "1500.00"),
+        line("WALLET_RECEIVE", "Receive on MTN", "0.00"),
+        line("BUFFER_FIXED", "Fixed allowance per cycle", "66.00", { kind: "ASSUMPTION", charged: null }),
+      ],
+      asset_received: "99.90",
+      asset_sold: "99.90",
+      fiat_paid: "431300.00",
+      fiat_received: "433766.00",
+      cash_withdrawn: "0",
+      balance_retained: "433766.00",
+      total_costs: "1934.00",
+      total_buffers: "66.00",
+      net_profit: "900.00",
+      net_return_ratio: "0.0020794824",
+      capital_required: "432800.00",
+    },
     capital_required: "432800.00",
-    unknown_costs: [],
     limits_verified: false,
     size_bound_by: ["BUY_AD_LIMIT"],
     worst_case_minutes: 45,
     warnings: ["LIMIT_UNIT_UNVERIFIED"],
-    cost_profile_version: "2026-12-test",
+    cost_profile_version: "test-operator v3",
     disclaimer: "Indicative analysis of public advertisements, not financial advice.",
     ...overrides,
   };
@@ -368,4 +398,132 @@ export function merchantDetail(overrides: Partial<MerchantDetailView> = {}): Api
     ...overrides,
   };
   return { data, meta: meta("LIVE") };
+}
+
+// --- Phase 03A: cost profiles (fictitious tariffs) ------------------------------------------
+
+export function tariffVersion(overrides: Partial<TariffVersionView> = {}): TariffVersionView {
+  return {
+    version: 1,
+    status: "PENDING_VERIFICATION",
+    content_sha256: "0123456789abcdef".repeat(4),
+    created_at: "2026-12-20T09:00:00Z",
+    description: "MTN MoMo: send money",
+    amount_currency: "UGX",
+    fee_currency: "UGX",
+    deduction: "ADDED_TO_DEBIT",
+    tax_inclusive: null,
+    brackets: [
+      { min_amount: "500.000000000000000000", max_amount: "2500", fixed: "100", ratio: "0", minimum: null, maximum: null },
+      { min_amount: "2501", max_amount: null, fixed: "0.000000000000000000", ratio: "0.0050000000", minimum: null, maximum: null },
+    ],
+    zero_evidence: null,
+    published_effective_from: null,
+    published_effective_to: null,
+    source: {
+      url: "https://example.test/tariffs",
+      title: "Example tariffs",
+      retrieved_at: "2026-12-20T08:00:00Z",
+      published_on: null,
+      sha256: "cd".repeat(32),
+      excerpt: "The fees are deducted automatically.",
+    },
+    open_questions: ["The page states no effective date."],
+    verification_gaps: [],
+    reviews: [],
+    ...overrides,
+  };
+}
+
+export function tariff(latest: Partial<TariffVersionView> = {}, overrides: Partial<TariffView> = {}): TariffView {
+  return {
+    key: "mtn-send",
+    provider: "MTN Uganda",
+    service: "WALLET_SEND",
+    payment_method_id: "MTNMobileMoney",
+    usable: false,
+    problem: {
+      code: "TARIFF_UNVERIFIED",
+      subject: "mtn-send",
+      message: "Tariff mtn-send is waiting for verification.",
+    },
+    applied_version: null,
+    latest: tariffVersion(latest),
+    versions: 1,
+    ...overrides,
+  };
+}
+
+export function tariffDetail(base: TariffView, history: TariffVersionView[]): ApiEnvelope<TariffDetail> {
+  return { data: { ...base, history }, meta: meta() };
+}
+
+export function costProfiles(overrides: Partial<CostProfileOverview> = {}): ApiEnvelope<CostProfileOverview> {
+  return {
+    data: {
+      pair: { asset: "USDT", fiat: "UGX" },
+      checked_on: "2026-12-20",
+      storage_configured: true,
+      tariffs: [tariff()],
+      settlement_profile: null,
+      profile_problem: { code: "PROFILE_MISSING", subject: "settlement profile", message: "No settlement profile." },
+      readiness: [
+        {
+          buy_rail: "MTNMobileMoney",
+          sell_rail: "MTNMobileMoney",
+          ready: false,
+          blockers: [{ code: "PROFILE_MISSING", subject: "settlement profile", message: "No settlement profile." }],
+        },
+      ],
+      ...overrides,
+    },
+    meta: meta(),
+  };
+}
+
+export function simulation(overrides: Partial<CostSimulationView> = {}): ApiEnvelope<CostSimulationView> {
+  return {
+    data: {
+      pair: { asset: "USDT", fiat: "UGX" },
+      buy_rail: "MTNMobileMoney",
+      sell_rail: "MTNMobileMoney",
+      buy_role: "TAKER",
+      sell_role: "TAKER",
+      quantity: "200",
+      buy_price: "3700",
+      sell_price: "3760",
+      fiat_paid: "740000",
+      route: {
+        outcome: "WALLET_RETAINED",
+        charges: [
+          {
+            where: "paying the seller on MTNMobileMoney",
+            tariff_key: "mtn-send",
+            tariff_version: 1,
+            verified: false,
+            basis: "740000",
+            basis_currency: "UGX",
+            charge: "4200",
+            charge_currency: "UGX",
+          },
+          {
+            where: "the P2P buy order (taker)",
+            tariff_key: "p2p-buy",
+            tariff_version: 1,
+            verified: false,
+            basis: "200",
+            basis_currency: "USDT",
+            charge: null,
+            charge_currency: "USDT",
+          },
+        ],
+        total_costs: null,
+        total_buffers: null,
+        blockers: [{ code: "TARIFF_UNVERIFIED", subject: "mtn-send", message: "Tariff mtn-send is unverified." }],
+      },
+      tariffs: [],
+      ...overrides,
+    },
+    meta: meta(),
+  };
 }

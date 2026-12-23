@@ -47,7 +47,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     icon: Target,
     availability: "available",
     phase: "Phase 03",
-    description: "Buy-then-sell cycles with a full cost breakdown; gross only until costs are known.",
+    description: "Buy-then-sell cycles with a full cost breakdown; gross only until costs are verified.",
   },
   {
     href: "/portfolio",

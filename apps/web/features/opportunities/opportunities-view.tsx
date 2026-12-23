@@ -1,6 +1,7 @@
 "use client";
 
-import { AlertTriangle, FileWarning, FlaskConical, PauseCircle, Target } from "lucide-react";
+import { AlertTriangle, FlaskConical, PauseCircle, ShieldAlert, ShieldCheck, Target } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useId, useState } from "react";
 
 import { Badge, DataModeBadge, FreshnessBadge, type Tone } from "@/components/ui/badge";
@@ -8,7 +9,7 @@ import { Panel, Stat } from "@/components/ui/panel";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { useApiResource } from "@/hooks/use-api-resource";
 import { apiClient, type ApiClient } from "@/lib/api/client";
-import { formatDateTime, formatDecimal, formatRatioAsPercent, humanize } from "@/lib/format";
+import { formatDateTime, formatDecimal, formatRatioAsPercent, humanize, plainDecimal } from "@/lib/format";
 import type {
   EvaluationWarning,
   LegView,
@@ -34,7 +35,7 @@ export const GRADE_TONE: Record<MerchantGrade, Tone> = {
 
 const WARNING_TEXT: Record<EvaluationWarning, string> = {
   LIMIT_UNIT_UNVERIFIED: "Ad limit unit is inferred, not documented by Binance",
-  NO_CAPITAL_CEILING: "No capital ceiling configured: size bounded by the ads only",
+  NO_CAPITAL_CEILING: "No approved capital ceiling: size bounded by the ads only",
   SEND_RAIL_LIMIT_UNKNOWN: "Sending limit of the buy rail unknown",
   RECEIVE_RAIL_LIMIT_UNKNOWN: "Receiving limit of the sell rail unknown",
   LOW_HISTORY_COUNTERPARTY: "A counterparty has fewer than 20 orders in 30 days",
@@ -51,8 +52,9 @@ export function fiat(value: string | null | undefined): string {
  */
 export function returnPercent(value: string | null | undefined): string {
   if (value === null || value === undefined) return "—";
-  const match = /^(-?\d+)\.(\d{4})\d*$/.exec(value.trim());
-  return formatRatioAsPercent(match ? `${match[1]}.${match[2]}` : value, 2);
+  const plain = plainDecimal(value);
+  const match = /^(-?\d+)\.(\d{4})\d*$/.exec(plain);
+  return formatRatioAsPercent(match ? `${match[1]}.${match[2]}` : plain, 2);
 }
 
 export function OpportunitiesView({ client = apiClient }: { client?: ApiClient }) {
@@ -117,8 +119,8 @@ export function OpportunitiesView({ client = apiClient }: { client?: ApiClient }
           <Panel className="lg:col-span-3" title="Engine" description="Evaluated after every ingestion cycle">
             <EnginePanel engine={engine} />
           </Panel>
-          <Panel className="lg:col-span-2" title="Cost profile" description="Your verified fees and charges">
-            <CostProfilePanel engine={engine} />
+          <Panel className="lg:col-span-2" title="Cost verification" description="What a net figure needs">
+            <CostReadinessPanel engine={engine} />
           </Panel>
         </div>
       )}
@@ -171,48 +173,39 @@ function EnginePanel({ engine }: { engine: OpportunityEngineStatus }) {
   );
 }
 
-function CostProfilePanel({ engine }: { engine: OpportunityEngineStatus }) {
-  const profile = engine.cost_profile;
-  if (!profile) {
-    return (
-      <div className="flex items-start gap-3 rounded-md border border-warning/40 bg-warning-muted px-3 py-3">
-        <FileWarning aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
-        <div className="space-y-1 text-xs text-fg-muted">
-          <p className="font-medium text-fg">No cost profile configured</p>
+function CostReadinessPanel({ engine }: { engine: OpportunityEngineStatus }) {
+  const { ready_rail_pairs, total_rail_pairs, settlement_profile_version } = engine.costs;
+  const ready = ready_rail_pairs > 0;
+  return (
+    <div className="space-y-3 text-xs">
+      <div
+        className={`flex items-start gap-3 rounded-md border px-3 py-3 ${ready ? "border-positive/40 bg-positive-muted" : "border-warning/40 bg-warning-muted"}`}
+      >
+        {ready ? (
+          <ShieldCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-positive" />
+        ) : (
+          <ShieldAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+        )}
+        <div className="space-y-1 text-fg-muted">
+          <p className="font-medium text-fg">
+            {ready
+              ? `Costs verified for ${ready_rail_pairs} of ${total_rail_pairs} rail pairs`
+              : "No rail pair has complete, verified costs"}
+          </p>
           <p>
-            Every opportunity is shown <strong>gross only</strong>: fees and mobile-money charges
-            are unknown, so no net profit is claimed. Copy{" "}
-            <code className="figure">cost_profiles/example.toml</code>, fill in verified tariffs and
-            set <code className="figure">COST_PROFILE_PATH</code>.
+            {ready
+              ? "Other pairs are shown gross only."
+              : "Every opportunity is shown gross only. No net profit is claimed."}
           </p>
         </div>
       </div>
-    );
-  }
-  return (
-    <div className="space-y-3 text-xs">
-      <dl className="grid grid-cols-2 gap-3">
-        <Stat label="Version" value={profile.version} hint={`as of ${profile.as_of}`} />
-        <Stat
-          label="Capital ceiling"
-          value={profile.capital_ceiling ? fiat(profile.capital_ceiling) : "none"}
-        />
-      </dl>
-      <p className="text-fg-muted">Source: {profile.source}</p>
-      {profile.unknown_items.length > 0 ? (
-        <details className="rounded-md border border-warning/40 bg-warning-muted px-3 py-2">
-          <summary className="cursor-pointer font-medium text-warning">
-            {profile.unknown_items.length} costs still unknown
-          </summary>
-          <ul className="mt-2 list-disc space-y-0.5 pl-4 font-mono text-[11px] text-fg-muted">
-            {profile.unknown_items.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ul>
-        </details>
-      ) : (
-        <p className="text-positive">Every cost for the polled rails is known.</p>
-      )}
+      <p className="text-fg-muted">
+        Settlement profile:{" "}
+        {settlement_profile_version === null ? "none approved" : `version ${settlement_profile_version}`}.{" "}
+        <Link href="/settings/cost-profiles" className="font-medium text-accent hover:underline">
+          Review cost profiles
+        </Link>
+      </p>
     </div>
   );
 }
@@ -240,7 +233,7 @@ function OpportunityList({ opportunities }: { opportunities: OpportunityView[] }
 function OpportunityCard({ opportunity: o }: { opportunity: OpportunityView }) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
-  const net = o.profitability === "NET_PROFITABLE";
+  const net = o.gate.status === "PASSED" ? o.projection : null;
   const label = `Buy ${o.pair.asset} via ${o.buy.payment_method_id}, sell via ${o.sell.payment_method_id}`;
   return (
     <article aria-label={label} className="space-y-3 rounded-lg border border-border bg-surface p-4">
@@ -255,7 +248,7 @@ function OpportunityCard({ opportunity: o }: { opportunity: OpportunityView }) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge tone={net ? "positive" : "warning"}>{net ? "Net profitable" : "Gross only"}</Badge>
+          <Badge tone={net ? "positive" : "warning"}>{net ? "Projected net profit" : "Gross only"}</Badge>
           <Badge tone={o.state === "ACTIVE" ? "accent" : "neutral"}>{humanize(o.state)}</Badge>
           <DataModeBadge mode={o.data_mode} />
           <FreshnessBadge state={o.freshness.state} />
@@ -271,11 +264,15 @@ function OpportunityCard({ opportunity: o }: { opportunity: OpportunityView }) {
           hint={`spread ${returnPercent(o.gross_spread_ratio)}`}
         />
         <Stat
-          label={`Net (${o.pair.fiat})`}
-          value={net ? fiat(o.net_profit) : "unknown"}
-          hint={net ? `costs ${fiat(o.total_costs)}` : `${o.unknown_costs.length} costs unknown`}
+          label={`Projected net (${o.pair.fiat})`}
+          value={net ? fiat(net.net_profit) : "withheld"}
+          hint={
+            net
+              ? `costs ${fiat(net.total_costs)} · buffers ${fiat(net.total_buffers)}`
+              : `${o.gate.blockers.length} ${o.gate.blockers.length === 1 ? "reason" : "reasons"}`
+          }
         />
-        <Stat label="Net return" value={net ? returnPercent(o.net_return_ratio) : "—"} />
+        <Stat label="Projected return" value={net ? returnPercent(net.net_return_ratio) : "—"} />
         <Stat
           label="Counterparties"
           value={
@@ -306,7 +303,7 @@ function OpportunityCard({ opportunity: o }: { opportunity: OpportunityView }) {
         aria-controls={detailsId}
         className="text-xs font-medium text-accent hover:underline"
       >
-        {expanded ? "Hide breakdown" : "Show cost breakdown"}
+        {expanded ? "Hide breakdown" : net ? "Show cost breakdown" : "Show why net is withheld"}
       </button>
       {expanded && <Breakdown id={detailsId} opportunity={o} />}
     </article>
@@ -327,8 +324,19 @@ function GradeBadge({ leg }: { leg: LegView }) {
 }
 
 function Breakdown({ id, opportunity: o }: { id: string; opportunity: OpportunityView }) {
+  const net = o.gate.status === "PASSED" ? o.projection : null;
   return (
     <div id={id} className="space-y-3">
+      {!net && (
+        <div className="rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-xs">
+          <p className="font-medium text-warning">Why no net figure is shown</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-fg-muted">
+            {o.gate.blockers.map((blocker) => (
+              <li key={`${blocker.code}:${blocker.subject}`}>{blocker.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="overflow-x-auto">
         <table className="w-full min-w-[28rem] text-left text-xs">
           <caption className="sr-only">Cash flows and costs of this cycle</caption>
@@ -336,40 +344,46 @@ function Breakdown({ id, opportunity: o }: { id: string; opportunity: Opportunit
             <Row label={`Pay for ${formatDecimal(o.quantity)} ${o.pair.asset} (rounded up)`} value={fiat(o.fiat_paid)} />
             <Row label="Receive from the buyer (rounded down)" value={fiat(o.fiat_received)} />
             <Row label="Gross profit" value={fiat(o.gross_profit)} strong />
-            {o.costs.map((line) => (
+            {net?.lines.map((line, index) => (
               <Row
-                key={line.code}
-                label={line.description}
-                value={line.amount === null ? "UNKNOWN" : `− ${fiat(line.amount)}`}
-                warn={line.amount === null}
+                key={`${line.code}:${index}`}
+                label={line.kind === "ASSUMPTION" ? `Safety buffer: ${line.description}` : line.description}
+                value={`− ${fiat(line.amount)}`}
+                note={
+                  line.charged !== null && line.charged_currency !== o.pair.fiat
+                    ? `${formatDecimal(line.charged)} ${line.charged_currency}`
+                    : undefined
+                }
               />
             ))}
             <Row
-              label="Net profit"
-              value={o.net_profit === null ? "not computed: costs unknown" : fiat(o.net_profit)}
+              label="Projected net profit"
+              value={net ? fiat(net.net_profit) : "withheld"}
               strong
             />
           </tbody>
         </table>
       </div>
       <p className="text-[11px] text-fg-subtle">
-        Size limited by {o.size_bound_by.map(humanize).join(", ").toLowerCase()}. Cost profile{" "}
-        {o.cost_profile_version ?? "none"}. Buy ad {o.buy.advertisement.advertisement_id} observed{" "}
+        Size limited by {o.size_bound_by.map(humanize).join(", ").toLowerCase()}. Settlement
+        profile {o.cost_profile_version ?? "none"}. Buy ad {o.buy.advertisement.advertisement_id} observed{" "}
         {formatDateTime(o.buy.observed_at)}; sell ad {o.sell.advertisement.advertisement_id} observed{" "}
         {formatDateTime(o.sell.observed_at)}. Costs round up and proceeds round down, so rounding
-        never adds profit.
+        never adds profit. A projection assumes both orders fill at these prices; it is not a
+        realized gain.
       </p>
     </div>
   );
 }
 
-function Row({ label, value, strong = false, warn = false }: { label: string; value: string; strong?: boolean; warn?: boolean }) {
+function Row({ label, value, strong = false, note }: { label: string; value: string; strong?: boolean; note?: string }) {
   return (
     <tr className="border-b border-border/50 last:border-0">
       <th scope="row" className={`py-1.5 pr-2 font-normal ${strong ? "font-medium text-fg" : "text-fg-muted"}`}>
         {label}
+        {note && <span className="figure ml-2 text-fg-subtle">{note}</span>}
       </th>
-      <td className={`figure py-1.5 text-right ${warn ? "text-warning" : strong ? "text-fg" : ""}`}>{value}</td>
+      <td className={`figure py-1.5 text-right ${strong ? "text-fg" : ""}`}>{value}</td>
     </tr>
   );
 }

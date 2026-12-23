@@ -2,24 +2,25 @@
 
 **Market Intelligence. Precision Trading.** A P2P cryptocurrency market-intelligence platform by Wilsoft Labs, starting with **USDT/UGX** on Binance P2P (MTN MoMo, Airtel Money, bank transfer).
 
-> **Status: Phase 03 (arbitrage and profitability engine) implemented**. The system is **read-only**: it analyses opportunities but cannot place trades, move funds or release escrow. Opportunities are indicative, not financial advice. There is **no authentication yet**, so run it only on localhost or a protected private network. See [ROADMAP.md](ROADMAP.md).
+> **Status: Phase 03A (verified cost profiles) implemented**. No net profit is shown until you have verified every charge on a route. The system is **read-only**: it analyses opportunities but cannot place trades, move funds or release escrow. Opportunities are indicative, not financial advice. There is **no authentication yet**, so run it only on localhost or a protected private network. See [ROADMAP.md](ROADMAP.md).
 
 ## Contents
 [Overview](#overview) · [Architecture](#architecture) · [Prerequisites](#prerequisites) · [Installation](#installation) · [Environment](#environment-setup) · [Local development](#local-development) · [Docker](#docker) · [Testing](#testing) · [API](#api) · [Limitations](#current-limitations) · [Troubleshooting](#troubleshooting)
 
 ## Overview
 
-| Area | State after Phase 03 |
+| Area | State after Phase 03A |
 |---|---|
-| Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history, alerts, opportunities, cost profile, merchants |
+| Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history, alerts, opportunities, cost profiles and cost simulation, merchants |
 | Market data | Mock provider (explicit opt-in, labelled *simulation*) and Binance P2P provider (public endpoints verified live 2026-12-20) |
 | Ingestion | In-process scheduler (off by default): polls every payment method in both directions, spaced requests, jittered exponential backoff, freshness/staleness, provider alerts, hourly retention ([ADR 0007](docs/decisions/0007-in-process-ingestion-scheduler.md)) |
-| Storage | NUMERIC snapshot summaries (90 days) and ad-level rows (7 days); advertiser nicknames replaced by an HMAC pseudonym ([ADR 0008](docs/decisions/0008-snapshot-storage-minimization-retention.md)); opportunities (ended ones 90 days) and loaded cost-profile versions |
-| Opportunity engine | Same-rail and cross-rail buy-then-sell cycles after every ingestion cycle: sizing within every known bound, conservative rounding, operator cost profile (unknown costs ⇒ *gross only*), thresholds, lifecycle `DETECTED → ACTIVE → EXPIRED / INVALIDATED`, merchant reliability score ([ADR 0009](docs/decisions/0009-operator-cost-profiles.md)–[0011](docs/decisions/0011-merchant-reliability-score.md)) |
+| Storage | NUMERIC snapshot summaries (90 days) and ad-level rows (7 days); advertiser nicknames replaced by an HMAC pseudonym ([ADR 0008](docs/decisions/0008-snapshot-storage-minimization-retention.md)); opportunities (ended ones 90 days) ; append-only tariffs, reviews and settlement profiles |
+| Opportunity engine | Same-rail and cross-rail buy-then-sell cycles after every ingestion cycle: sizing within every known bound, conservative rounding, thresholds, lifecycle `DETECTED → ACTIVE → EXPIRED / INVALIDATED`, merchant reliability score ([ADR 0010](docs/decisions/0010-opportunity-definition-lifecycle.md), [0011](docs/decisions/0011-merchant-reliability-score.md)) |
+| Costs | Versioned tariffs with source evidence and review history; explicit settlement routes; one profitability gate that withholds net profit unless every charge is verified, in force and applicable ([ADR 0012](docs/decisions/0012-verified-tariffs-and-profitability-gate.md)) |
 | Financial core | Decimal-only money, quantity and rate types; documented rounding policy |
-| Database | SQLAlchemy 2 + Alembic (`0003`); Neon provisioned (Postgres only, at `0003`); local Postgres via Docker |
-| Frontend | Next.js terminal shell: overview, markets (ingestion status, alerts, live ad feed per payment method), opportunities (cost breakdown, gross-only labelling), merchants (scores, stored history), settings; planned sections clearly marked |
-| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0011, phase plans and reports |
+| Database | SQLAlchemy 2 + Alembic (`0004`); Neon provisioned (Postgres only, at `0004`); local Postgres via Docker |
+| Frontend | Next.js terminal shell: overview, markets (ingestion status, alerts, live ad feed per payment method), opportunities (projected net or the reasons it is withheld), merchants (scores, stored history), settings with cost profiles and cost simulator; planned sections clearly marked |
+| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0012, phase plans and reports |
 
 ## Architecture
 
@@ -105,8 +106,7 @@ Key API settings:
 | `INGESTION_FLUSH_INTERVAL_SECONDS` | `0` | `0` writes every cycle; e.g. `900` batches writes so Neon can scale to zero. |
 | `ADVERTISER_PSEUDONYM_KEY` | empty | HMAC key (≥ 32 characters). Nicknames are never stored. |
 | `ADVERTISEMENT_RETENTION_DAYS` / `MARKET_SUMMARY_RETENTION_DAYS` | `7` / `90` | Retention of ad-level rows / snapshot summaries. |
-| `COST_PROFILE_PATH` | empty | Operator cost profile (TOML, [ADR 0009](docs/decisions/0009-operator-cost-profiles.md)). Empty = every opportunity is *gross only*. An invalid file stops startup. |
-| `OPPORTUNITY_MIN_NET_PROFIT` / `OPPORTUNITY_MIN_NET_RETURN_RATIO` / `OPPORTUNITY_MIN_COUNTERPARTY_SCORE` | `0` / `0` / `0` | Thresholds an opportunity must clear (fiat, ratio, score 0–1). |
+| `OPPORTUNITY_MIN_NET_PROFIT` / `OPPORTUNITY_MIN_NET_RETURN_RATIO` / `OPPORTUNITY_MIN_COUNTERPARTY_SCORE` | `0` / `0` / `0` | Thresholds (fiat, ratio, score 0–1). The score applies to every opportunity, the net thresholds only when net profit is known. |
 | `OPPORTUNITY_MAX_PER_RAIL_PAIR` / `OPPORTUNITY_RETENTION_DAYS` | `5` / `90` | Open opportunities per (buy rail, sell rail) / retention of ended ones. |
 | `LIVE_TRADING_ENABLED`, `WITHDRAWALS_ENABLED`, `PAYMENT_AUTOMATION_ENABLED` | `false` | **Setting any to `true` aborts startup.** |
 
@@ -150,8 +150,22 @@ uv run python -m app
 ```
 The Markets page then shows ingestion status, open alerts and the latest ads per payment method; the Opportunities and Merchants pages fill after the first cycle. Run only **one** API instance with ingestion on. On Neon, polling keeps the compute awake (cost): set `INGESTION_FLUSH_INTERVAL_SECONDS=900` or keep ingestion off when not needed. One manual cycle without the scheduler: `uv run python -m scripts.ingest_once --dry-run` (drop `--dry-run` to store).
 
-### Cost profile (net profitability)
-Without a cost profile the engine reports **gross** spreads only. To get net figures, copy `services/api/cost_profiles/example.toml` (fictitious values) to e.g. `cost_profiles/mine.local.toml` (git-ignored), replace every value with a tariff you have verified (or leave it `"UNKNOWN"`), record the `source` and `as_of` date, and set `COST_PROFILE_PATH=cost_profiles/mine.local.toml`. Restart the API after each change. `GET /api/v1/cost-profile` lists the costs that are still unknown. Under Docker Compose the folder is mounted read-only at `/app/cost_profiles`.
+### Cost profiles (net profitability)
+Net profit stays withheld until every charge on a route has been verified by a person. The commands use `DATABASE_URL`; run them in `services/api` after `alembic upgrade head`.
+
+```powershell
+# 1. Load the published tariffs. They start as PENDING_VERIFICATION.
+uv run python -m scripts.cost_profiles import cost_profiles/tariffs/mtn_ug.toml --by "Your Name"   # repeat per file
+uv run python -m scripts.cost_profiles list
+
+# 2. Compare one with its source (Settings > Cost Profiles shows it too), then record the decision.
+uv run python -m scripts.cost_profiles show mtn-ug-wallet-send
+uv run python -m scripts.cost_profiles verify mtn-ug-wallet-send --version 1 --sha256 <first 12+ characters> --reviewer "Your Name" --effective-from YYYY-MM-DD --reverify-days 90 --note "What you compared"
+
+# 3. Describe your own routes, limits and buffers, import the file, and verify it the same way.
+Copy-Item cost_profiles/example.toml cost_profiles/mine.local.toml
+```
+A charge shown as unknown needs a corrected file with evidence, imported as a new version. A new version blocks the tariff until it is reviewed. `reject` also revokes an earlier verification.
 
 ## Docker
 
@@ -213,8 +227,10 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 | GET | `/api/v1/alerts?state=active\|all&limit=50` | Provider and data-quality alerts, newest first. 503 without a database. |
 | GET | `/api/v1/opportunities?state=active\|all&limit=50` | Active opportunities (memory, freshness re-checked) or recent history (database; 503 without one) |
 | GET | `/api/v1/opportunities/{id}` | One opportunity with its full cost breakdown, size bounds and warnings |
-| GET | `/api/v1/opportunities/engine` | Engine state, thresholds, counters and cost-profile summary |
-| GET | `/api/v1/cost-profile` | Active cost profile and the costs still unknown |
+| GET | `/api/v1/opportunities/engine` | Engine state, thresholds and counters |
+| GET | `/api/v1/cost-profiles` | Tariffs with status, settlement profile and what blocks each rail pair. 503 without a database. |
+| GET | `/api/v1/cost-profiles/tariffs/{key}` | Every version of a tariff: brackets, evidence, reviews |
+| GET | `/api/v1/cost-profiles/simulation` | Costs of a route or a single tariff at given prices. Never returns a profit. |
 | GET | `/api/v1/merchants` | Counterparties in the newest snapshots with reliability score and grade (pseudonyms only) |
 | GET | `/api/v1/merchants/{advertiser_key}` | Stored observation history of one pseudonym (database; 503 without one) |
 
@@ -222,7 +238,7 @@ Success: `{"data": …, "meta": {"request_id", "generated_at", "data_mode"}}`. E
 
 ## Current limitations
 * Read-only by design. Opportunities are analysis only; no notifications, charts or accounting yet (see the roadmap).
-* Net profit depends entirely on the operator's cost profile; none is shipped (only a fictitious example). The Binance limit unit is still undocumented, so every opportunity carries a `LIMIT_UNIT_UNVERIFIED` warning (feasibility report §14).
+* No net profit is shown until every charge on a route is verified. The shipped tariffs are unverified, and 10 of 17 charges are not published in full by the provider. The Binance limit unit is still undocumented, so every opportunity carries a `LIMIT_UNIT_UNVERIFIED` warning (feasibility report §14).
 * Ingestion runs in the API process: one instance only (ADR 0007). Ad-level history covers 7 days. The opportunity engine runs only while ingestion is on.
 * No authentication: do not expose publicly.
 * Binance public endpoints: no published rate limits or SLA, top 20 ads per query, limit units undocumented, commercial terms unresolved ([feasibility report](docs/api/BINANCE_P2P_FEASIBILITY.md)).
@@ -243,6 +259,8 @@ Success: `{"data": …, "meta": {"request_id", "generated_at", "data_mode"}}`. E
 | `INGESTION_ENABLED=true requires …` at startup | Ingestion needs `DATABASE_URL` and an `ADVERTISER_PSEUDONYM_KEY` of at least 32 characters. |
 | Markets page shows "Ingestion is off" | Expected by default. See *Turn on ingestion* above. |
 | Snapshots show **Stale** / `DATA_STALE` alert | No successful cycle within `INGESTION_STALE_AFTER_SECONDS`. Check `/api/v1/ingestion/status` for the last error and the backoff delay. |
+| Net profit is "withheld" | Expected until every charge is verified. Open Settings > Cost Profiles: it lists what blocks each route. |
+| `/api/v1/cost-profiles` returns 503 | No database, or migration `0004` is missing: `uv run alembic upgrade head`. |
 | Docker build fails pulling base images (EOF) | Registry/network issue. Retry later or configure a registry mirror. |
 
 ## Security

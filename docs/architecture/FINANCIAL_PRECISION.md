@@ -63,11 +63,11 @@ Intermediate results are **never** rounded. Rounding is applied only when a valu
 
 `tests/test_precision.py` and `tests/test_money.py` cover: float rejection, non-finite rejection, exact decimal sums, every rounding mode and side (including negatives), ISO minor units, currency mismatch, rate conversion and the 34-digit context. `tests/test_database.py` proves exact NUMERIC round-trips through PostgreSQL.
 
-`tests/test_opportunity_domain.py` covers the Phase 03 formulas below: a hand-calculated cycle, every size bound, fiat-denominated limits, rounding direction, fee tiers, unknown costs, cross-rail transfers, and a seeded randomized test (400 cycles) asserting that the amount paid is never below the exact value, the amount received never above it, costs are never under-counted, a qualifying cycle always has a positive exact net profit, and adding costs never adds profit.
+`tests/test_opportunity_domain.py` covers the §8 formulas (a hand-calculated cycle, every size bound, fiat-denominated limits, rounding direction). `tests/test_costs.py` and `tests/test_profitability.py` cover §9: brackets and their edges, tax, deduction methods, retained and withdrawn proceeds, buffers, every blocker, and seeded randomized checks of the invariants.
 
 ## 8. Opportunity evaluation (Phase 03)
 
-Code: `app/domain/opportunity.py`, `app/domain/costs.py`. Definition and lifecycle: ADR 0010. Notation: `q` quantity of asset, `p_b` buy-ad price, `p_s` sell-ad price (fiat per asset), `m` the fiat's ISO minor units (UGX: 0). ↑ = `ROUND_CEILING` (user pays), ↓ = `ROUND_FLOOR` (user receives), both via `round_fiat(…, side)`.
+Code: `app/domain/opportunity.py`. Definition and lifecycle: ADR 0010. Notation: `q` quantity of asset, `p_b` buy-ad price, `p_s` sell-ad price (fiat per asset), `m` the fiat's ISO minor units (UGX: 0). ↑ = `ROUND_CEILING` (user pays), ↓ = `ROUND_FLOOR` (user receives), both via `round_fiat(…, side)`.
 
 | Value | Formula | Rounding |
 |---|---|---|
@@ -77,16 +77,38 @@ Code: `app/domain/opportunity.py`, `app/domain/costs.py`. Definition and lifecyc
 | Fiat received | proceeds | ↓ to `m` |
 | Gross profit | received − paid | exact (both already rounded) |
 | Gross spread ratio | `(p_s − p_b) / p_b` | ↓ to 10 digits |
-| P2P fee, each leg | `ratio × proceeds` (asset given up is valued at the sell price) | ↑ to `m` |
-| Rail send fee (rail A) | `fee_A(fiat paid)` | ↑ to `m` |
-| Rail receive fee (rail B) | `fee_B(proceeds)` | ↑ to `m` |
-| Transfer fee B→A (cross-rail only) | `fee_BA(proceeds)` | ↑ to `m` |
-| Total costs | Σ cost lines | exact; **null if any line is unknown** |
-| Net profit | gross profit − total costs | exact; null if any cost is unknown |
-| Capital required | fiat paid + send fee (0 when unknown) | exact |
-| Net return ratio | net profit / capital required | ↓ to 10 digits |
+| Costs and net profit | see §9 | null unless the gate passes |
+| Capital required, gate blocked | fiat paid (the sending charge is not known) | exact |
 | Worst-case time | both payment windows + both rails' settlement minutes (+ transfer minutes) | null if any part is unknown |
 
-A fee schedule's value is `tier fixed + fixed + ratio × amount`, clamped to its `min`/`max`; an amount above the last tier has an unknown fee. Fees are computed on the **unrounded** proceeds, which are never below the rounded amount, so a fee can only come out higher. Every rounding step therefore moves profit down or leaves it unchanged.
+Every rounding step moves the result down or leaves it unchanged.
 
 Display: the web app shows fiat with exactly two decimals (`fiat()`), and returns and spreads with two percent digits **truncated**, not rounded (`returnPercent()` in `features/opportunities/opportunities-view.tsx`), so the screen never shows more return than the engine computed.
+
+## 9. Costs and projected net profit (Phase 03A)
+
+Code: `app/domain/profitability.py` (the only place that computes net figures) and `app/domain/costs.py`. Design: [ADR 0012](../decisions/0012-verified-tariffs-and-profitability-gate.md). Nothing below runs unless every charge on the route is verified and applicable.
+
+**Charge of a bracket:** `fixed + ratio × amount`, clamped to the bracket's `minimum` and `maximum`. The bracket is the one containing the amount. An amount no bracket covers blocks: charges are never extrapolated.
+
+| Step | Formula | Rounding |
+|---|---|---|
+| Fiat paid | `q × p_b` | ↑ to `m` |
+| Buy fee (asset) | `charge(q)`, taken from the asset bought | ↑ to 8 decimals |
+| Asset received | `q − buy fee` | exact |
+| Sell fee (asset) | `charge(sold)`, on top of the asset sold | ↑ to 8 decimals |
+| Asset sold | the most that can be sold while the balance also covers the sell fee | ↓ to the venue scale (2) |
+| Fiat received | `sold × p_s` | ↓ to `m` |
+| Rail charge, `ADDED_TO_DEBIT` | `charge(amount)`; the amount is reduced until the balance covers amount + charge | ↑ to `m` |
+| Rail charge, `DEDUCTED_FROM_AMOUNT` | `charge(amount)`, taken from what arrives | ↑ to `m` |
+| Withdrawal tax | `charge(amount withdrawn)`, once; not charged separately when the verified fee states it includes the tax | ↑ to `m` |
+| Buffers | `slippage × fiat received`, `risk × fiat paid`, `fixed` | ↑ to `m` |
+| Capital required | `fiat paid + sending charge` | exact |
+| **Net profit (projected)** | `cash withdrawn + balance retained − capital required − buffers` | exact |
+| Net return ratio | `net profit / capital required` | ↓ to 10 digits |
+
+* Exchange fees are shown in the asset and as their effect in fiat. What cannot be sold because orders use whole steps appears as its own `ROUNDING` line.
+* The net figure is computed twice, by following the money and as gross proceeds minus all lines. A difference raises an error instead of returning a number.
+* Buffers are assumptions the operator chose. They are totalled separately from costs.
+* Worst-case time is both payment windows plus the minutes of every route step, and null when any step does not state its time.
+* All figures are **projected**: they assume both orders fill at the observed prices.

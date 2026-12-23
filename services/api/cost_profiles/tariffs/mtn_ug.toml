@@ -1,0 +1,150 @@
+# MTN Mobile Money Uganda
+#
+# Evidence transcribed on 2026-12-21. Importing this file creates PENDING_VERIFICATION versions:
+# nothing here supports a net profit until a named reviewer verifies it (docs/decisions/0012).
+# A charge the sources do not state has no brackets. It is unknown, not zero.
+
+[[tariffs]]
+key = "mtn-ug-wallet-send"
+provider = "MTN Uganda"
+service = "WALLET_SEND"
+payment_method_id = "MTNMobileMoney"
+description = "MTN MoMo: send to MTN or another network"
+amount_currency = "UGX"
+fee_currency = "UGX"
+deduction = "ADDED_TO_DEBIT"
+open_questions = [
+  "The page states no effective date: confirm since when these charges apply.",
+]
+brackets = [
+  { min_amount = "500", max_amount = "2500", fixed = "100" },
+  { min_amount = "2501", max_amount = "5000", fixed = "100" },
+  { min_amount = "5001", max_amount = "15000", fixed = "500" },
+  { min_amount = "15001", max_amount = "30000", fixed = "500" },
+  { min_amount = "30001", max_amount = "45000", fixed = "500" },
+  { min_amount = "45001", max_amount = "60000", fixed = "500" },
+  { min_amount = "60001", max_amount = "125000", fixed = "1000" },
+  { min_amount = "125001", max_amount = "250000", fixed = "1000" },
+  { min_amount = "250001", max_amount = "500000", fixed = "1000" },
+  { min_amount = "500001", max_amount = "1000000", fixed = "1500" },
+  { min_amount = "1000001", max_amount = "2000000", fixed = "2000" },
+  { min_amount = "2000001", max_amount = "4000000", fixed = "2000" },
+  { min_amount = "4000001", max_amount = "5000000", fixed = "2000" },
+]
+[tariffs.source]
+url = "https://www.mtn.co.ug/tariffs/mobile-money-tariffs/"
+title = "Mobile Money Tariffs - MTN Uganda"
+retrieved_at = 2026-12-21T06:16:46Z
+sha256 = "fbbb47b6a3e262154903b7caecd98e5ff128a2851ea349f9269f155a36e3cd3d"
+excerpt = "Column 'Sending To MTN or Other Networks (UGX)'. The fees are automatically deducted from your MoMo Account."
+
+[[tariffs]]
+key = "mtn-ug-wallet-receive"
+provider = "MTN Uganda"
+service = "WALLET_RECEIVE"
+payment_method_id = "MTNMobileMoney"
+description = "MTN MoMo: receive money into the wallet"
+amount_currency = "UGX"
+fee_currency = "UGX"
+open_questions = [
+  "The page does not say that receiving is free. Attach evidence before stating zero.",
+]
+[tariffs.source]
+url = "https://www.mtn.co.ug/tariffs/mobile-money-tariffs/"
+title = "Mobile Money Tariffs - MTN Uganda"
+retrieved_at = 2026-12-21T06:16:46Z
+sha256 = "fbbb47b6a3e262154903b7caecd98e5ff128a2851ea349f9269f155a36e3cd3d"
+excerpt = "The tariff page lists no charge and no exemption for receiving money."
+
+[[tariffs]]
+key = "mtn-ug-wallet-to-bank"
+provider = "MTN Uganda"
+service = "WALLET_TO_BANK"
+payment_method_id = "MTNMobileMoney"
+description = "MTN MoMo: send to a bank account"
+amount_currency = "UGX"
+fee_currency = "UGX"
+deduction = "ADDED_TO_DEBIT"
+open_questions = [
+  "The page states no effective date: confirm since when these charges apply.",
+  "Whether the receiving bank charges as well depends on the bank.",
+]
+brackets = [
+  { min_amount = "2501", max_amount = "5000", fixed = "1500" },
+  { min_amount = "5001", max_amount = "15000", fixed = "1500" },
+  { min_amount = "15001", max_amount = "30000", fixed = "1500" },
+  { min_amount = "30001", max_amount = "45000", fixed = "1500" },
+  { min_amount = "45001", max_amount = "60000", fixed = "1500" },
+  { min_amount = "60001", max_amount = "125000", fixed = "1500" },
+  { min_amount = "125001", max_amount = "250000", fixed = "2250" },
+  { min_amount = "250001", max_amount = "500000", fixed = "4100" },
+  { min_amount = "500001", max_amount = "1000000", fixed = "6150" },
+  { min_amount = "1000001", max_amount = "2000000", fixed = "9250" },
+  { min_amount = "2000001", max_amount = "4000000", fixed = "11300" },
+  { min_amount = "4000001", max_amount = "5000000", fixed = "11300" },
+]
+[tariffs.source]
+url = "https://www.mtn.co.ug/tariffs/mobile-money-tariffs/"
+title = "Mobile Money Tariffs - MTN Uganda"
+retrieved_at = 2026-12-21T06:16:46Z
+sha256 = "fbbb47b6a3e262154903b7caecd98e5ff128a2851ea349f9269f155a36e3cd3d"
+excerpt = "Column 'Sending To the Bank (UGX)'; N/A for 500 - 2,500. The fees are automatically deducted from your MoMo Account."
+
+[[tariffs]]
+key = "mtn-ug-agent-withdrawal"
+provider = "MTN Uganda"
+service = "AGENT_WITHDRAWAL"
+payment_method_id = "MTNMobileMoney"
+description = "MTN MoMo: withdraw cash at an agent (tax excluded)"
+amount_currency = "UGX"
+fee_currency = "UGX"
+deduction = "ADDED_TO_DEBIT"
+tax_inclusive = false
+open_questions = [
+  "The page states no effective date: confirm since when these charges apply.",
+]
+brackets = [
+  { min_amount = "500", max_amount = "2500", fixed = "330" },
+  { min_amount = "2501", max_amount = "5000", fixed = "440" },
+  { min_amount = "5001", max_amount = "15000", fixed = "700" },
+  { min_amount = "15001", max_amount = "30000", fixed = "880" },
+  { min_amount = "30001", max_amount = "45000", fixed = "1210" },
+  { min_amount = "45001", max_amount = "60000", fixed = "1500" },
+  { min_amount = "60001", max_amount = "125000", fixed = "1925" },
+  { min_amount = "125001", max_amount = "250000", fixed = "3575" },
+  { min_amount = "250001", max_amount = "500000", fixed = "7000" },
+  { min_amount = "500001", max_amount = "1000000", fixed = "12500" },
+  { min_amount = "1000001", max_amount = "2000000", fixed = "15000" },
+  { min_amount = "2000001", max_amount = "4000000", fixed = "18000" },
+  { min_amount = "4000001", max_amount = "5000000", fixed = "20000" },
+]
+[tariffs.source]
+url = "https://www.mtn.co.ug/tariffs/mobile-money-tariffs/"
+title = "Mobile Money Tariffs - MTN Uganda"
+retrieved_at = 2026-12-21T06:16:46Z
+sha256 = "fbbb47b6a3e262154903b7caecd98e5ff128a2851ea349f9269f155a36e3cd3d"
+excerpt = "Column 'Agent Withdraw (UGX)'; the withdrawal tax has its own columns. The fees are automatically deducted from your MoMo Account."
+
+[[tariffs]]
+key = "mtn-ug-withdrawal-tax"
+provider = "Uganda Revenue Authority (via MTN)"
+service = "WITHDRAWAL_TAX"
+payment_method_id = "MTNMobileMoney"
+description = "Withdrawal tax of 0.5 % on MTN MoMo cash withdrawals"
+amount_currency = "UGX"
+fee_currency = "UGX"
+deduction = "ADDED_TO_DEBIT"
+open_questions = [
+  "The page states no effective date: confirm since when these charges apply.",
+  "0.5 % is derived: it matches every band edge up to 4,000,000. For 4,000,001 - 5,000,000 the page lists a maximum of 35,000, but 0.5 % of 5,000,000 is 25,000. That band is left out until the contradiction is explained.",
+  "Telecoms asked Parliament in 2026 to cut this rate, and the 2025 Excise Duty amendment was not read. Confirm the current rate with the Uganda Revenue Authority.",
+]
+brackets = [
+  { min_amount = "500", max_amount = "4000000", ratio = "0.005" },
+]
+[tariffs.source]
+url = "https://www.mtn.co.ug/tariffs/mobile-money-tariffs/"
+title = "Mobile Money Tariffs - MTN Uganda"
+retrieved_at = 2026-12-21T06:16:46Z
+sha256 = "fbbb47b6a3e262154903b7caecd98e5ff128a2851ea349f9269f155a36e3cd3d"
+excerpt = "Columns 'Withdraw Tax (min)' and '(max)'. Taxes are automatically deducted from your account as part of your withdrawal transaction."

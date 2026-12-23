@@ -3,6 +3,9 @@ import type {
   AlertView,
   ApiEnvelope,
   ApiErrorBody,
+  CostProfileOverview,
+  CostSimulationInput,
+  CostSimulationView,
   IngestionStatus,
   LatestSnapshot,
   MerchantDetailView,
@@ -14,6 +17,7 @@ import type {
   ReadinessReport,
   SupportedMarket,
   SystemInfo,
+  TariffDetail,
 } from "@/types/api";
 
 export type ApiErrorKind = "network" | "timeout" | "http" | "invalid_response";
@@ -133,6 +137,15 @@ export function createApiClient(baseUrl: string = publicConfig.apiBaseUrl, fetch
       get<ApiEnvelope<OpportunityView>>(`/opportunities/${encodeURIComponent(id)}`, options),
     opportunityEngine: (options?: RequestOptions) =>
       get<ApiEnvelope<OpportunityEngineStatus>>("/opportunities/engine", options),
+    costProfiles: (options?: RequestOptions) =>
+      get<ApiEnvelope<CostProfileOverview>>("/cost-profiles", options),
+    tariff: (key: string, options?: RequestOptions) =>
+      get<ApiEnvelope<TariffDetail>>(`/cost-profiles/tariffs/${encodeURIComponent(key)}`, options),
+    costSimulation: (input: CostSimulationInput, options?: RequestOptions) =>
+      get<ApiEnvelope<CostSimulationView>>(
+        `/cost-profiles/simulation?${new URLSearchParams({ ...input })}`,
+        options,
+      ),
     merchants: (options?: RequestOptions) =>
       get<ApiEnvelope<MerchantSummaryView[]>>("/merchants", options),
     merchant: (advertiserKey: string, options?: RequestOptions) =>

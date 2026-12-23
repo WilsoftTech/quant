@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import timedelta
+from decimal import Decimal
 from typing import Annotated
 
 from anyio import to_thread
@@ -19,8 +20,10 @@ from app.api.deps import Container
 from app.core.config import APP_VERSION, CURRENT_PHASE
 from app.core.errors import AppError, ErrorCode, ErrorResponse
 from app.domain.market import TradeDirection
+from app.domain.profitability import P2PRole, ResolvedCosts
 from app.domain.provider import ProviderHealth
 from app.schemas.common import ApiResponse, envelope
+from app.schemas.costs import CostProfileOverview, CostSimulationView, TariffDetail
 from app.schemas.ingestion import (
     AlertState,
     AlertView,
@@ -30,7 +33,6 @@ from app.schemas.ingestion import (
 )
 from app.schemas.markets import SupportedMarket
 from app.schemas.opportunities import (
-    CostProfileStatus,
     MerchantDetailView,
     MerchantSummaryView,
     OpportunityEngineStatus,
@@ -39,6 +41,7 @@ from app.schemas.opportunities import (
 )
 from app.schemas.providers import ProviderSummary
 from app.schemas.system import IntegrationStatus, SafetyStatus, SystemInfo
+from app.services.costs.views import cost_profile_overview, cost_simulation, tariff_detail
 from app.services.ingestion.repository import HISTORY_MAX_POINTS, IngestionRepository
 from app.services.ingestion.views import (
     alert_view,
@@ -48,11 +51,11 @@ from app.services.ingestion.views import (
 )
 from app.services.opportunities.repository import OpportunityRepository
 from app.services.opportunities.views import (
-    cost_profile_status,
     current_merchants,
     engine_status,
     merchant_detail,
     opportunity_view,
+    polled_rails,
 )
 from app.services.provider_registry import UnknownProviderError, configured_pairs
 
@@ -306,7 +309,8 @@ async def list_opportunities(
         items = engine.active()[:limit]
     else:
         repository = _opportunity_repository(container)
-        items = await _read(lambda: repository.list_recent(open_only=False, limit=limit))
+        stored = await _read(lambda: repository.list_recent(open_only=False, limit=limit))
+        items = [engine.present(item) for item in stored]
     views = [opportunity_view(i, now=now, stale_after_seconds=stale_after) for i in items]
     return envelope(views, data_mode=container.ingestion.data_mode)
 
@@ -315,7 +319,7 @@ async def list_opportunities(
     "/opportunities/engine",
     response_model=ApiResponse[OpportunityEngineStatus],
     tags=["opportunities"],
-    summary="Opportunity engine state, thresholds and cost-profile summary",
+    summary="Opportunity engine state, thresholds and cost readiness",
 )
 async def get_opportunity_engine(container: Container) -> ApiResponse[OpportunityEngineStatus]:
     status = engine_status(container.opportunities)
@@ -326,7 +330,7 @@ async def get_opportunity_engine(container: Container) -> ApiResponse[Opportunit
     "/opportunities/{opportunity_id}",
     response_model=ApiResponse[OpportunityView],
     tags=["opportunities"],
-    summary="One opportunity with its full cost breakdown",
+    summary="One opportunity with its profitability gate and cost breakdown",
     responses=_STORAGE_LOOKUP_ERRORS,
 )
 async def get_opportunity(
@@ -335,7 +339,8 @@ async def get_opportunity(
     item = container.opportunities.find(opportunity_id)
     if item is None and container.opportunity_repository is not None:
         repository = container.opportunity_repository
-        item = await _read(lambda: repository.get(opportunity_id))
+        stored = await _read(lambda: repository.get(opportunity_id))
+        item = container.opportunities.present(stored) if stored is not None else None
     if item is None:
         raise AppError(ErrorCode.NOT_FOUND, "Unknown opportunity.", status_code=404)
     view = opportunity_view(
@@ -346,14 +351,87 @@ async def get_opportunity(
     return envelope(view, data_mode=view.data_mode)
 
 
+# --- Phase 03A: verified cost profiles ----------------------------------------------------
+
+TariffKey = Annotated[str, Path(pattern=r"^[a-z0-9][a-z0-9-]{2,79}$")]
+SimulatedAmount = Annotated[Decimal, Query(gt=0, le=1_000_000_000, max_digits=20)]
+
+
+async def _costs(container: Container) -> ResolvedCosts:
+    """Current costs, reloaded so a review recorded by the CLI is visible at once."""
+
+    try:
+        await container.costs.refresh()
+    except (SQLAlchemyError, ValueError) as exc:  # ValueError: a stored row fails its hash
+        logger.warning("tariff read failed", extra={"error_class": type(exc).__name__})
+        raise AppError(
+            ErrorCode.SERVICE_UNAVAILABLE, "Tariff storage is unavailable.", status_code=503
+        ) from exc
+    return container.costs.current()
+
+
 @router.get(
-    "/cost-profile",
-    response_model=ApiResponse[CostProfileStatus],
-    tags=["opportunities"],
-    summary="The operator's active cost profile and the costs that are still unknown",
+    "/cost-profiles",
+    response_model=ApiResponse[CostProfileOverview],
+    tags=["cost profiles"],
+    summary="Tariffs with evidence and review status, the settlement profile, and what is missing",
+    responses=_STORAGE_ERRORS,
 )
-async def get_cost_profile(container: Container) -> ApiResponse[CostProfileStatus]:
-    return envelope(cost_profile_status(container.opportunities))
+async def get_cost_profiles(container: Container) -> ApiResponse[CostProfileOverview]:
+    return envelope(
+        cost_profile_overview(
+            await _costs(container),
+            pair=configured_pairs(container.settings)[0],
+            rails=polled_rails(container.opportunities),
+            storage_configured=container.db is not None,
+        )
+    )
+
+
+@router.get(
+    "/cost-profiles/simulation",
+    response_model=ApiResponse[CostSimulationView],
+    tags=["cost profiles"],
+    summary="What each step would cost at hypothetical prices (costs only, never a net figure)",
+    responses=_STORAGE_ERRORS,
+)
+async def get_cost_simulation(
+    container: Container,
+    buy_rail: PaymentMethodId,
+    sell_rail: PaymentMethodId,
+    quantity: SimulatedAmount,
+    buy_price: SimulatedAmount,
+    sell_price: SimulatedAmount,
+    buy_role: P2PRole = P2PRole.TAKER,
+    sell_role: P2PRole = P2PRole.TAKER,
+) -> ApiResponse[CostSimulationView]:
+    return envelope(
+        cost_simulation(
+            await _costs(container),
+            pair=configured_pairs(container.settings)[0],
+            buy_rail=buy_rail,
+            sell_rail=sell_rail,
+            quantity=quantity,
+            buy_price=buy_price,
+            sell_price=sell_price,
+            roles=(buy_role, sell_role),
+        )
+    )
+
+
+@router.get(
+    "/cost-profiles/tariffs/{tariff_key}",
+    response_model=ApiResponse[TariffDetail],
+    tags=["cost profiles"],
+    summary="Every version of one tariff with its brackets, source and reviews",
+    responses=_STORAGE_LOOKUP_ERRORS,
+)
+async def get_tariff(tariff_key: TariffKey, container: Container) -> ApiResponse[TariffDetail]:
+    costs = await _costs(container)
+    versions = costs.book.tariffs.get(tariff_key) if costs.book else None
+    if not versions:
+        raise AppError(ErrorCode.NOT_FOUND, "Unknown tariff.", status_code=404)
+    return envelope(tariff_detail(costs, versions))
 
 
 @router.get(
@@ -380,7 +458,12 @@ async def get_merchant(
     advertiser_key: AdvertiserKey, container: Container
 ) -> ApiResponse[MerchantDetailView]:
     repository = _opportunity_repository(container)
-    history = await _read(lambda: repository.merchant_history(advertiser_key))
+    ingestion = container.ingestion
+    history = await _read(
+        lambda: repository.merchant_history(
+            advertiser_key, provider_id=ingestion.provider_id, data_mode=ingestion.data_mode
+        )
+    )
     if history is None:
         raise AppError(
             ErrorCode.NOT_FOUND, "No stored observations for this advertiser.", status_code=404

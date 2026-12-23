@@ -30,7 +30,7 @@ Tell the operator, quickly and without noise, when a net-profitable opportunity 
 * An `AlertService` consumes opportunity lifecycle transitions and provider-alert transitions, evaluates rules (pure functions in `domain/`) and enqueues messages in-process (no queue infrastructure, consistent with ADR 0001/0007).
 * **Message content:** pair, rail(s), net return, net profit, size, merchant score, data mode, observation time and expiry. Pseudonyms only, never nicknames. MOCK alerts are prefixed `[SIMULATION]`; production refuses to send alerts from mock data.
 * **Secrets:** the bot token is a `SecretStr`, never logged (extend the redaction filter and its tests to Telegram token patterns and `api.telegram.org/bot<token>` URLs).
-* **Migration `0004`:** `alert_rules` (if stored), `notification_deliveries` (rule, payload hash, status, error code, timestamps). Retention 90 days (proposed).
+* **Migration `0005`:** `alert_rules` (if stored), `notification_deliveries` (rule, payload hash, status, error code, timestamps). Retention 90 days (proposed).
 * **Runtime:** alerts are only useful if the service runs continuously, which needs an always-on private host (see §7).
 
 ## 4. Deliverables
@@ -41,7 +41,7 @@ Tell the operator, quickly and without noise, when a net-profitable opportunity 
 | 2 | Notification channel interface and Telegram implementation with timeouts |
 | 3 | Rule engine (pure) and configuration |
 | 4 | Dedup, rate limiting, backoff, hourly cap, quiet hours, digest |
-| 5 | Delivery audit log (migration `0004`) and `/alerts` view |
+| 5 | Delivery audit log (migration `0005`) and `/alerts` view |
 | 6 | Redaction and secret-handling tests for the bot token |
 | 7 | ADR (first outbound third-party write; channel abstraction), THREAT_MODEL, SECURITY, README, report |
 
@@ -51,7 +51,7 @@ Tell the operator, quickly and without noise, when a net-profitable opportunity 
 * No alert claims profit for an opportunity whose costs are unknown (gross-only opportunities are not alerted, or are clearly marked).
 
 ## 6. Acceptance criteria
-- [ ] One opportunity produces exactly one "new" message and at most one "expired" message (tested).
+- [ ] One opportunity that passes the alert rules and delivery limits produces exactly one "new" message and at most one "expired" message; a suppressed one produces none (tested).
 - [ ] Rate limits and the hourly cap hold under a burst of opportunities (tested with an injected clock).
 - [ ] A Telegram outage never blocks ingestion or the opportunity engine.
 - [ ] The bot token never appears in logs, errors or API responses (tested).

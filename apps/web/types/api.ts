@@ -262,12 +262,6 @@ export type SizeBound =
   | "SEND_RAIL_LIMIT"
   | "RECEIVE_RAIL_LIMIT"
   | "CAPITAL_CEILING";
-export type CostCode =
-  | "P2P_BUY_FEE"
-  | "P2P_SELL_FEE"
-  | "RAIL_SEND_FEE"
-  | "RAIL_RECEIVE_FEE"
-  | "RAIL_TRANSFER_FEE";
 export type EvaluationWarning =
   | "LIMIT_UNIT_UNVERIFIED"
   | "NO_CAPITAL_CEILING"
@@ -291,12 +285,52 @@ export interface LegView {
   counterparty: MerchantScore;
 }
 
-export interface CostLine {
-  code: CostCode;
+export interface Blocker {
+  code: string;
+  subject: string;
+  message: string;
+}
+
+export interface TariffRef {
+  key: string;
+  version: number;
+  content_sha256: string;
+}
+
+export interface ProfitGate {
+  status: "PASSED" | "BLOCKED";
+  checked_on: string | null;
+  blockers: Blocker[];
+  tariffs: TariffRef[];
+}
+
+export interface ProjectionLine {
+  kind: "CHARGE" | "TAX" | "ROUNDING" | "ASSUMPTION";
+  code: string;
   description: string;
   rail: string | null;
-  /** Fiat, rounded up. Null means UNKNOWN. */
-  amount: string | null;
+  /** Effect on the result, in fiat. */
+  amount: string;
+  /** What is charged, in its own currency (exchange fees are taken in the asset). */
+  charged: string | null;
+  charged_currency: string | null;
+  tariff: TariffRef | null;
+}
+
+export interface NetProjection {
+  basis: "PROJECTED";
+  lines: ProjectionLine[];
+  asset_received: string;
+  asset_sold: string;
+  fiat_paid: string;
+  fiat_received: string;
+  cash_withdrawn: string;
+  balance_retained: string;
+  total_costs: string;
+  total_buffers: string;
+  net_profit: string;
+  net_return_ratio: string;
+  capital_required: string;
 }
 
 export interface OpportunityView {
@@ -321,12 +355,11 @@ export interface OpportunityView {
   fiat_received: string;
   gross_profit: string;
   gross_spread_ratio: string;
-  costs: CostLine[];
-  total_costs: string | null;
-  net_profit: string | null;
-  net_return_ratio: string | null;
+  pnl_basis: "PROJECTED" | "REALIZED";
+  gate: ProfitGate;
+  /** Null whenever the gate is BLOCKED: a net figure never travels without a passed gate. */
+  projection: NetProjection | null;
   capital_required: string;
-  unknown_costs: string[];
   limits_verified: boolean;
   size_bound_by: SizeBound[];
   worst_case_minutes: number | null;
@@ -341,20 +374,15 @@ export interface Thresholds {
   min_counterparty_score: string;
 }
 
-export interface CostProfileSummary {
-  version: string;
-  source: string;
-  as_of: string;
-  content_sha256: string | null;
-  capital_ceiling: string | null;
-  unknown_items: string[];
-}
-
 export interface OpportunityEngineStatus {
   enabled: boolean;
   provider_id: string;
   data_mode: DataMode;
-  cost_profile: CostProfileSummary | null;
+  costs: {
+    ready_rail_pairs: number;
+    total_rail_pairs: number;
+    settlement_profile_version: number | null;
+  };
   thresholds: Thresholds;
   max_per_rail_pair: number;
   retention_days: number;
@@ -399,4 +427,171 @@ export interface MerchantDetailView {
   directions: TradeDirection[];
   payment_method_ids: string[];
   history_window_days: number;
+}
+
+// --- Phase 03A: verified cost profiles ------------------------------------------------------
+
+export type VerificationStatus =
+  | "PENDING_VERIFICATION"
+  | "VERIFIED"
+  | "REJECTED"
+  | "NOT_YET_EFFECTIVE"
+  | "EXPIRED"
+  | "REVERIFY";
+export type P2PRole = "TAKER" | "MAKER";
+
+export interface TariffBracket {
+  min_amount: string;
+  max_amount: string | null;
+  fixed: string;
+  ratio: string;
+  minimum: string | null;
+  maximum: string | null;
+}
+
+export interface TariffSource {
+  /** `https://…`, or `operator:…` when no public page exists. */
+  url: string;
+  title: string;
+  retrieved_at: string;
+  published_on: string | null;
+  sha256: string | null;
+  excerpt: string;
+}
+
+export interface CostReview {
+  decision: "VERIFIED" | "REJECTED";
+  reviewer: string;
+  reviewed_at: string;
+  content_sha256: string;
+  note: string;
+  effective_from: string | null;
+  reverify_by: string | null;
+  evidence_sha256: string | null;
+}
+
+export interface TariffVersionView {
+  version: number;
+  status: VerificationStatus;
+  content_sha256: string;
+  created_at: string;
+  description: string;
+  amount_currency: string;
+  fee_currency: string;
+  deduction: "ADDED_TO_DEBIT" | "DEDUCTED_FROM_AMOUNT" | null;
+  tax_inclusive: boolean | null;
+  /** Empty: the charge is unknown. Never read as zero. */
+  brackets: TariffBracket[];
+  zero_evidence: string | null;
+  published_effective_from: string | null;
+  published_effective_to: string | null;
+  source: TariffSource;
+  open_questions: string[];
+  verification_gaps: string[];
+  reviews: CostReview[];
+}
+
+export interface TariffView {
+  key: string;
+  provider: string;
+  service: string;
+  payment_method_id: string | null;
+  usable: boolean;
+  problem: Blocker | null;
+  applied_version: number | null;
+  latest: TariffVersionView;
+  versions: number;
+}
+
+export interface TariffDetail extends TariffView {
+  history: TariffVersionView[];
+}
+
+export interface RouteStep {
+  action: "PAY_SELLER" | "RECEIVE_PAYMENT" | "MOVE_FUNDS" | "CASH_WITHDRAWAL";
+  rail: string;
+  to_rail: string | null;
+  tariffs: string[];
+  minutes: number | null;
+}
+
+export interface SettlementRoute {
+  buy_rail: string;
+  sell_rail: string;
+  outcome: "WALLET_RETAINED" | "RETURNED_TO_BUY_RAIL" | "MOVED_ELSEWHERE" | "CASH_WITHDRAWN";
+  steps: RouteStep[];
+}
+
+export interface SettlementProfileView {
+  version: number;
+  status: VerificationStatus;
+  content_sha256: string;
+  created_at: string;
+  profile: {
+    key: string;
+    description: string;
+    asset: string;
+    fiat: string;
+    p2p: Record<"buy_taker" | "sell_taker" | "buy_maker" | "sell_maker", string | null>;
+    routes: SettlementRoute[];
+    capital_ceiling: string;
+    max_ad_share: string;
+    min_counterparty_orders: number;
+    accept_unverified_ad_limits: boolean;
+    buffers: { slippage_ratio: string; risk_ratio: string; fixed: string };
+  };
+  reviews: CostReview[];
+}
+
+export interface RailPairReadiness {
+  buy_rail: string;
+  sell_rail: string;
+  ready: boolean;
+  blockers: Blocker[];
+}
+
+export interface CostProfileOverview {
+  pair: TradingPair;
+  checked_on: string;
+  storage_configured: boolean;
+  tariffs: TariffView[];
+  settlement_profile: SettlementProfileView | null;
+  profile_problem: Blocker | null;
+  readiness: RailPairReadiness[];
+}
+
+export interface SimulatedCharge {
+  where: string;
+  tariff_key: string | null;
+  tariff_version: number | null;
+  verified: boolean;
+  basis: string;
+  basis_currency: string;
+  /** Null: unknown. */
+  charge: string | null;
+  charge_currency: string | null;
+}
+
+export interface CostSimulationInput {
+  buy_rail: string;
+  sell_rail: string;
+  quantity: string;
+  buy_price: string;
+  sell_price: string;
+  buy_role: P2PRole;
+  sell_role: P2PRole;
+}
+
+/** Costs only. The API never simulates a profit. */
+export interface CostSimulationView extends CostSimulationInput {
+  pair: TradingPair;
+  fiat_paid: string;
+  route: {
+    outcome: SettlementRoute["outcome"] | null;
+    charges: SimulatedCharge[];
+    total_costs: string | null;
+    total_buffers: string | null;
+    blockers: Blocker[];
+  };
+  tariffs: SimulatedCharge[];
 }

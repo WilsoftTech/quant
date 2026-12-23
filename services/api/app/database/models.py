@@ -247,10 +247,10 @@ class ProviderAlert(Base):
 
 
 class CostProfileRecord(Base):
-    """A cost profile the engine has used, identified by the SHA-256 of its file.
+    """A set of verified costs the engine has used, identified by its fingerprint.
 
-    The profile values themselves stay in the operator's file; this row records which version
-    (source, as-of date, hash) produced an opportunity. See docs/decisions/0009.
+    ``composition`` lists the settlement-profile version and every tariff version (key, version,
+    hash) in the set. Those rows are immutable, so any stored result can be recomputed.
     """
 
     __tablename__ = "cost_profiles"
@@ -261,9 +261,173 @@ class CostProfileRecord(Base):
     source: Mapped[str] = mapped_column(String(500))
     as_of: Mapped[date] = mapped_column(Date)
     first_loaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    composition: Mapped[dict[str, object] | None] = mapped_column(JSONB)
 
     __table_args__ = (
         CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name="content_sha256_format"),
+    )
+
+
+class TariffVersionRecord(Base):
+    """One immutable version of a tariff (docs/decisions/0012). Append-only: a trigger rejects
+    UPDATE and DELETE. Its review status is derived from ``cost_reviews``, never stored here."""
+
+    __tablename__ = "tariff_versions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    tariff_key: Mapped[str] = mapped_column(String(80))
+    version: Mapped[int] = mapped_column(Integer)
+    provider: Mapped[str] = mapped_column(String(64))
+    service: Mapped[str] = mapped_column(String(32))
+    payment_method_id: Mapped[str | None] = mapped_column(String(64))
+    description: Mapped[str] = mapped_column(String(300))
+    amount_currency: Mapped[str] = mapped_column(String(10))
+    fee_currency: Mapped[str] = mapped_column(String(10))
+    deduction: Mapped[str | None] = mapped_column(String(24))
+    tax_inclusive: Mapped[bool | None] = mapped_column(Boolean)
+    zero_evidence: Mapped[str | None] = mapped_column(String(1000))
+    effective_from: Mapped[date | None] = mapped_column(Date)
+    effective_to: Mapped[date | None] = mapped_column(Date)
+    source_url: Mapped[str] = mapped_column(String(500))
+    source_title: Mapped[str] = mapped_column(String(300))
+    source_retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_published_on: Mapped[date | None] = mapped_column(Date)
+    source_sha256: Mapped[str | None] = mapped_column(String(64))
+    source_excerpt: Mapped[str] = mapped_column(String(1000))
+    open_questions: Mapped[list[str]] = mapped_column(JSONB)
+    content_sha256: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str] = mapped_column(String(100))
+
+    brackets: Mapped[list[TariffBracketRecord]] = relationship(
+        order_by="TariffBracketRecord.position"
+    )
+    reviews: Mapped[list[CostReviewRecord]] = relationship(order_by="CostReviewRecord.id")
+
+    __table_args__ = (
+        CheckConstraint("version >= 1", name="version_positive"),
+        CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name="content_sha256"),
+        CheckConstraint(
+            "source_sha256 IS NULL OR source_sha256 ~ '^[0-9a-f]{64}$'", name="source_sha256"
+        ),
+        CheckConstraint(
+            "effective_to IS NULL OR effective_from IS NULL OR effective_to >= effective_from",
+            name="effective_order",
+        ),
+        UniqueConstraint("tariff_key", "version", name="uq_tariff_versions_key_version"),
+    )
+
+
+class TariffBracketRecord(Base):
+    """Charge for one amount range. NUMERIC only: UGX and USDT charges share the columns."""
+
+    __tablename__ = "tariff_brackets"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    tariff_version_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("tariff_versions.id", ondelete="RESTRICT")
+    )
+    position: Mapped[int] = mapped_column(SmallInteger)
+    min_amount: Mapped[Decimal] = mapped_column(CryptoAmount)
+    max_amount: Mapped[Decimal | None] = mapped_column(CryptoAmount)
+    fixed: Mapped[Decimal] = mapped_column(CryptoAmount)
+    ratio: Mapped[Decimal] = mapped_column(RatioValue)
+    minimum: Mapped[Decimal | None] = mapped_column(CryptoAmount)
+    maximum: Mapped[Decimal | None] = mapped_column(CryptoAmount)
+
+    __table_args__ = (
+        CheckConstraint(
+            "min_amount >= 0 AND (max_amount IS NULL OR max_amount >= min_amount)", name="amounts"
+        ),
+        CheckConstraint(
+            "fixed >= 0 AND ratio >= 0 AND ratio < 1 AND (minimum IS NULL OR minimum >= 0) "
+            "AND (maximum IS NULL OR maximum >= COALESCE(minimum, 0))",
+            name="charges",
+        ),
+        UniqueConstraint(
+            "tariff_version_id", "position", name="uq_tariff_brackets_version_position"
+        ),
+    )
+
+
+class SettlementProfileRecord(Base):
+    """One immutable version of the operator's settlement profile. Append-only."""
+
+    __tablename__ = "settlement_profiles"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    profile_key: Mapped[str] = mapped_column(String(80))
+    version: Mapped[int] = mapped_column(Integer, unique=True)
+    description: Mapped[str] = mapped_column(String(300))
+    asset_code: Mapped[str] = mapped_column(String(10))
+    fiat_code: Mapped[str] = mapped_column(String(3))
+    p2p_tariffs: Mapped[dict[str, object]] = mapped_column(JSONB)
+    routes: Mapped[list[dict[str, object]]] = mapped_column(JSONB)
+    capital_ceiling: Mapped[Decimal] = mapped_column(FiatAmount)
+    max_ad_share: Mapped[Decimal] = mapped_column(RatioValue)
+    min_counterparty_orders: Mapped[int] = mapped_column(Integer)
+    accept_unverified_ad_limits: Mapped[bool] = mapped_column(Boolean)
+    slippage_ratio: Mapped[Decimal] = mapped_column(RatioValue)
+    risk_ratio: Mapped[Decimal] = mapped_column(RatioValue)
+    fixed_buffer: Mapped[Decimal] = mapped_column(FiatAmount)
+    content_sha256: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str] = mapped_column(String(100))
+
+    reviews: Mapped[list[CostReviewRecord]] = relationship(order_by="CostReviewRecord.id")
+
+    __table_args__ = (
+        CheckConstraint("version >= 1", name="version_positive"),
+        CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name="content_sha256"),
+        CheckConstraint(
+            "capital_ceiling > 0 AND max_ad_share > 0 AND max_ad_share <= 1 "
+            "AND min_counterparty_orders >= 0",
+            name="limits",
+        ),
+        CheckConstraint(
+            "slippage_ratio >= 0 AND slippage_ratio < 1 AND risk_ratio >= 0 AND risk_ratio < 1 "
+            "AND fixed_buffer >= 0",
+            name="buffers",
+        ),
+    )
+
+
+class CostReviewRecord(Base):
+    """A reviewer's decision about one exact content hash. Append-only: the newest one counts."""
+
+    __tablename__ = "cost_reviews"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    tariff_version_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("tariff_versions.id", ondelete="RESTRICT")
+    )
+    settlement_profile_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("settlement_profiles.id", ondelete="RESTRICT")
+    )
+    decision: Mapped[str] = mapped_column(String(16))
+    reviewer: Mapped[str] = mapped_column(String(100))
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    content_sha256: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str] = mapped_column(String(1000))
+    effective_from: Mapped[date | None] = mapped_column(Date)
+    reverify_by: Mapped[date | None] = mapped_column(Date)
+    evidence_sha256: Mapped[str | None] = mapped_column(String(64))
+
+    __table_args__ = (
+        CheckConstraint(
+            "(tariff_version_id IS NULL) <> (settlement_profile_id IS NULL)", name="one_subject"
+        ),
+        CheckConstraint("decision IN ('VERIFIED', 'REJECTED')", name="decision"),
+        CheckConstraint(
+            "decision <> 'VERIFIED' OR (effective_from IS NOT NULL AND reverify_by IS NOT NULL)",
+            name="verification_dates",
+        ),
+        CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name="content_sha256"),
+        CheckConstraint(
+            "evidence_sha256 IS NULL OR evidence_sha256 ~ '^[0-9a-f]{64}$'", name="evidence_sha256"
+        ),
+        Index("ix_cost_reviews_tariff_version_id", "tariff_version_id"),
+        Index("ix_cost_reviews_settlement_profile_id", "settlement_profile_id"),
     )
 
 
@@ -308,6 +472,7 @@ class OpportunityRecord(Base):
     net_return_ratio: Mapped[Decimal | None] = mapped_column(RatioValue)
     capital_required: Mapped[Decimal] = mapped_column(FiatAmount)
     limits_verified: Mapped[bool] = mapped_column(Boolean)
+    gate_status: Mapped[str] = mapped_column(String(8), server_default="BLOCKED")
     cost_profile_version: Mapped[str | None] = mapped_column(String(64))
     cost_profile_sha256: Mapped[str | None] = mapped_column(String(64))
     detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -325,6 +490,12 @@ class OpportunityRecord(Base):
         CheckConstraint(
             "(profitability = 'NET_PROFITABLE') = (net_profit IS NOT NULL)",
             name="net_profit_known",
+        ),
+        CheckConstraint("gate_status IN ('PASSED', 'BLOCKED')", name="gate_status"),
+        CheckConstraint(
+            "(net_profit IS NULL AND net_return_ratio IS NULL AND total_costs IS NULL) OR "
+            "(gate_status = 'PASSED' AND data_mode = 'LIVE' AND cost_profile_sha256 IS NOT NULL)",
+            name="net_needs_gate",
         ),
         CheckConstraint(
             "(state IN ('DETECTED', 'ACTIVE')) = (ended_at IS NULL)", name="ended_consistent"

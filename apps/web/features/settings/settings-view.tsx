@@ -1,6 +1,7 @@
 "use client";
 
-import { Settings } from "lucide-react";
+import { ChevronRight, ReceiptText, Settings } from "lucide-react";
+import Link from "next/link";
 
 import { Badge } from "@/components/ui/badge";
 import { Panel, Stat } from "@/components/ui/panel";
@@ -22,6 +23,21 @@ export function SettingsView() {
         Configuration is managed through environment variables on the server. Secrets are never
         sent to the browser, so they cannot be displayed or edited here.
       </p>
+
+      <Link
+        href="/settings/cost-profiles"
+        className="flex items-center gap-4 rounded-lg border border-border bg-bg-elevated p-4 transition-colors hover:border-border-strong hover:bg-surface"
+      >
+        <ReceiptText aria-hidden className="size-5 shrink-0 text-accent" />
+        <span className="min-w-0 flex-1">
+          <span className="block font-display text-sm font-semibold text-fg">Cost profiles</span>
+          <span className="block text-xs text-fg-muted">
+            Tariffs with their evidence and review status, your settlement routes, and a cost
+            simulator. Net profit stays blocked until these are verified.
+          </span>
+        </span>
+        <ChevronRight aria-hidden className="size-4 shrink-0 text-fg-subtle" />
+      </Link>
 
       <Panel title="Frontend" description="Public build-time configuration">
         <dl className="grid gap-4 sm:grid-cols-3">

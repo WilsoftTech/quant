@@ -32,6 +32,21 @@ export function humanize(value: string): string {
 }
 
 const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
+const SCIENTIFIC = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d{1,3})$/;
+
+/** Python writes small decimals as "1.000E-7". Expand that to plain digits (string math). */
+export function plainDecimal(value: string): string {
+  const text = value.trim();
+  const match = SCIENTIFIC.exec(text);
+  if (!match) return text;
+  const [, sign, int, frac = "", exponent] = match;
+  const point = int.length + Number(exponent);
+  const digits = (int + frac).padStart(int.length + frac.length + Math.max(0, 1 - point), "0");
+  const cut = Math.max(point, 1);
+  const whole = digits.slice(0, cut).padEnd(cut, "0");
+  const rest = digits.slice(cut);
+  return `${sign}${whole}${rest ? `.${rest}` : ""}`;
+}
 
 /** Round the digit string `int.frac` half-up to `digits` fractional digits (string math). */
 function roundHalfUp(int: string, frac: string, digits: number): [string, string] {
@@ -60,7 +75,7 @@ export function formatDecimal(
   { minFractionDigits = 0, maxFractionDigits = 8 }: { minFractionDigits?: number; maxFractionDigits?: number } = {},
 ): string {
   if (value === null || value === undefined) return "—";
-  const match = DECIMAL.exec(value.trim());
+  const match = DECIMAL.exec(plainDecimal(value));
   if (!match) return value;
   const sign = match[1];
   let int = match[2];
@@ -77,7 +92,7 @@ export function formatDecimal(
 /** A ratio string in [0, 1] ("0.978") as a percentage ("97.8 %"), using string math only. */
 export function formatRatioAsPercent(value: string | null | undefined, fractionDigits = 1): string {
   if (value === null || value === undefined) return "—";
-  const match = DECIMAL.exec(value.trim());
+  const match = DECIMAL.exec(plainDecimal(value));
   if (!match || match[1]) return value;
   const frac = (match[3] ?? "").padEnd(2, "0");
   const shifted = `${match[2]}${frac.slice(0, 2)}${frac.length > 2 ? `.${frac.slice(2)}` : ""}`;

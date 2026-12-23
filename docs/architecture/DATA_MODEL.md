@@ -113,21 +113,19 @@ Runs inside the ingestion service at most hourly, right after a successful snaps
 
 ## Tables: Phase 03 (opportunity engine)
 
-Design: [ADR 0009](../decisions/0009-operator-cost-profiles.md) (cost profiles), [ADR 0010](../decisions/0010-opportunity-definition-lifecycle.md) (opportunities), [ADR 0011](../decisions/0011-merchant-reliability-score.md) (merchant score). Formulas: [FINANCIAL_PRECISION.md §8](FINANCIAL_PRECISION.md#8-opportunity-evaluation-phase-03).
+Design: [ADR 0012](../decisions/0012-verified-tariffs-and-profitability-gate.md) (costs, replacing ADR 0009), [ADR 0010](../decisions/0010-opportunity-definition-lifecycle.md) (opportunities), [ADR 0011](../decisions/0011-merchant-reliability-score.md) (merchant score). Formulas: FINANCIAL_PRECISION.md §8 and §9.
 
 ### `cost_profiles`
-Every distinct cost-profile file the engine has loaded. Inserted at start-up (`ON CONFLICT DO NOTHING`), never updated.
+Every distinct combination of approved costs the engine has used. Inserted when first used, never updated. Since Phase 03A a row describes a settlement profile plus the tariff versions behind it. Older rows describe a TOML file.
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | `bigint` PK (identity) | |
-| `version` | `varchar(64)` | operator-chosen label from the file |
-| `content_sha256` | `varchar(64)` unique | SHA-256 of the exact file bytes (CHECK lowercase hex). Two files with the same `version` but different content are distinct rows. |
-| `source` | `varchar(500)` | where the tariffs come from (operator text) |
-| `as_of` | `date` | date the tariffs were checked |
+| `version` | `varchar(64)` | label of the settlement profile version |
+| `content_sha256` | `varchar(64)` unique | hash of the profile and every tariff version it names |
+| `source`, `as_of` | `varchar(500)`, `date` | description and date |
+| `composition` | `jsonb` null | the exact versions and hashes (Phase 03A; null on older rows) |
 | `first_loaded_at` | `timestamptz` | |
-
-The tariffs themselves are not copied into the database: the file is the source of record and each opportunity stores the hash of the file it was computed with. Retention: kept.
 
 ### `opportunities`
 One row per detected opportunity, upserted (`ON CONFLICT (public_id)`) only when its state or a money-relevant value changes, on the ingestion flush schedule.
@@ -149,19 +147,33 @@ One row per detected opportunity, upserted (`ON CONFLICT (public_id)`) only when
 | `quantity` | `NUMERIC(38,18)` | asset, CHECK > 0 |
 | `fiat_paid`, `fiat_received`, `gross_profit`, `capital_required` | `NUMERIC(38,8)` | CHECK `gross_profit > 0` |
 | `gross_spread_ratio` | `NUMERIC(20,10)` | |
-| `total_costs`, `net_profit` | `NUMERIC(38,8)` null | null while any cost is unknown |
+| `gate_status` | `varchar(8)` | `PASSED` / `BLOCKED` (CHECK), default `BLOCKED` (Phase 03A) |
+| `total_costs`, `net_profit` | `NUMERIC(38,8)` null | null unless the gate passed. CHECK: any net value requires `gate_status = 'PASSED'`, `data_mode = 'LIVE'` and a cost hash |
 | `net_return_ratio` | `NUMERIC(20,10)` null | |
 | `limits_verified` | `boolean` | false while the Binance limit unit is unverified |
-| `cost_profile_version`, `cost_profile_sha256` | `varchar(64)` null | the profile used; null when none is configured |
+| `cost_profile_version`, `cost_profile_sha256` | `varchar(64)` null | the approved settlement profile and the hash of the whole cost composition; null when there is none |
 | `detected_at`, `activated_at`, `last_evaluated_at`, `ended_at` | `timestamptz` | CHECK open ⇔ `ended_at IS NULL`, `ended_at >= detected_at` |
 | `end_reason` | `varchar(32)` null | `DATA_STALE`, `AD_GONE`, `NO_LONGER_QUALIFIES`, `ENGINE_RESTARTED`; CHECK set ⇔ ended |
 | `details` | `jsonb` | the full evaluation: both legs (ad as observed, observation times, counterparty scores), cost lines, size bounds, warnings and the evaluation count. Decimals are JSON **strings**. |
 
-Indexes: `ix_opportunities_state`, `ix_opportunities_detected_at`. **Retention: ended opportunities 90 days** (`OPPORTUNITY_RETENTION_DAYS`, purged hourly in batches by the engine). Open rows are never purged.
+Indexes: `ix_opportunities_state`, `ix_opportunities_detected_at`. **Retention: ended opportunities 90 days** (`OPPORTUNITY_RETENTION_DAYS`, purged hourly in batches by the engine, also when nothing changes). Open rows are never purged.
 
-Why no foreign key to `advertisement_snapshots`: ad-level rows are purged after 7 days, opportunities are kept 90. The `details` document holds the exact ad values the evaluation used, which together with the cost-profile hash is enough to recompute every number.
+Why no foreign key to `advertisement_snapshots`: ad-level rows are purged after 7 days, opportunities are kept 90. The `details` document holds the exact ad values the evaluation used, and `cost_profiles.composition` names the exact settlement-profile and tariff versions behind the cost hash. Those versions are kept, so every number can be recomputed. Phase 03 rows are the exception: only the hash of their TOML file was stored, not its content.
 
 Merchant scores are **not** stored: they are a pure function of the statistics already in `advertisement_snapshots` and are computed on read (ADR 0011).
+
+## Tables: Phase 03A (verified costs)
+
+Migration `0004_verified_tariffs`. Design: [ADR 0012](../decisions/0012-verified-tariffs-and-profitability-gate.md). All four tables are **append-only**: a trigger rejects `UPDATE` and `DELETE` (not `TRUNCATE`, which the test suite uses). Retention: kept. No migration inserts a tariff.
+
+| Table | Holds | Key columns and constraints |
+|---|---|---|
+| `tariff_versions` | One immutable version of one charge | `tariff_key` + `version` unique; provider, service, payment method; `amount_currency`, `fee_currency`; `deduction`, `tax_inclusive`, `zero_evidence` (null = not established); effective period; source URL, title, time read, excerpt and SHA-256; `open_questions` (jsonb); `content_sha256`; who imported it |
+| `tariff_brackets` | The charge per amount range | FK to the version (`RESTRICT`); `min_amount`, `max_amount`, `fixed`, `minimum`, `maximum` `NUMERIC(38,18)`; `ratio` `NUMERIC(20,10)`; CHECK non-negative, `ratio < 1`. A version **without** brackets is an unknown charge |
+| `settlement_profiles` | One version of the operator's routes, limits and buffers | `version` unique; `p2p_tariffs` and `routes` (jsonb, decimals as strings); capital ceiling and buffers NUMERIC; `content_sha256` |
+| `cost_reviews` | Every verification, rejection or revocation | exactly one subject (tariff or profile); `decision`, `reviewer`, `reviewed_at`, `note`; the content hash reviewed; `effective_from` and `reverify_by`, mandatory for `VERIFIED`; optional evidence hash |
+
+The status of a tariff is not stored. It is derived from its versions, their latest reviews and the current date, so it cannot disagree with the history.
 
 ## Financial column types
 

@@ -1,13 +1,12 @@
-"""Builders for opportunity-engine tests. All prices and tariffs here are fictitious."""
+"""Builders for opportunity-engine tests. All prices here are fictitious."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
-from typing import Any, ClassVar
+from typing import ClassVar
 
-from app.domain.costs import BinanceP2PFees, CostProfile, FeeSchedule, RailCosts, RailTransfer
 from app.domain.ingestion import AdvertisementRecord
 from app.domain.market import (
     AdvertisementPage,
@@ -31,9 +30,9 @@ from app.domain.provider import (
 )
 from app.providers.base import MarketDataProvider
 from app.providers.errors import ProviderUnavailableError
+from tests.cost_helpers import T0
 
 PAIR = TradingPair(asset="USDT", fiat="UGX")
-T0 = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
 D = Decimal
 
 
@@ -79,45 +78,6 @@ def buy_leg(record: AdvertisementRecord, rail: str = "MTNMobileMoney", at: datet
 
 def sell_leg(record: AdvertisementRecord, rail: str = "MTNMobileMoney", at: datetime = T0) -> Leg:
     return make_leg(TradeDirection.USER_SELLS_ASSET, rail, at, record)
-
-
-def fee(**values: Any) -> FeeSchedule:
-    """A fee schedule from string amounts, e.g. ``fee(fixed="500", ratio="0.005")``."""
-
-    return FeeSchedule.model_validate(
-        {k: D(v) if isinstance(v, str) else v for k, v in values.items()}
-    )
-
-
-def profile(
-    *,
-    capital: str | None = "740000",
-    buy_fee: str | None = "0",
-    sell_fee: str | None = "0",
-    rails: dict[str, RailCosts] | None = None,
-    transfers: tuple[RailTransfer, ...] = (),
-) -> CostProfile:
-    return CostProfile(
-        version="test-1",
-        source="Fictitious test tariffs",
-        as_of=T0.date(),
-        asset="USDT",
-        fiat="UGX",
-        capital_ceiling=D(capital) if capital is not None else None,
-        p2p_fees=BinanceP2PFees(
-            buy_taker_fee_ratio=D(buy_fee) if buy_fee is not None else None,
-            sell_taker_fee_ratio=D(sell_fee) if sell_fee is not None else None,
-        ),
-        rails=rails
-        if rails is not None
-        else {
-            "MTNMobileMoney": RailCosts(
-                send_fee=fee(fixed="500", ratio="0.005"), receive_fee=fee(), settlement_minutes=5
-            )
-        },
-        transfers=transfers,
-        content_sha256="0" * 64,
-    )
 
 
 def market_ad(

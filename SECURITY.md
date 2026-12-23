@@ -1,9 +1,10 @@
 # Security Policy
 
-## Scope and posture (Phase 03)
+## Scope and posture (Phase 03A)
 * **Read-only system.** No component can place or cancel trades, confirm payments, release escrow, withdraw or transfer funds, or modify exchange advertisements. Tests enforce this (`services/api/tests/test_safety.py`).
 * `LIVE_TRADING_ENABLED`, `WITHDRAWALS_ENABLED` and `PAYMENT_AUTOMATION_ENABLED` are hard-disabled: setting any to `true` aborts startup.
-* **The opportunity engine only analyses.** It reads in-memory snapshots, has no provider reference and no execution path (tested). Opportunities are indicative and carry a "not financial advice, verify on Binance" disclaimer. Real cost profiles (`*.local.toml`) are git-ignored operator files.
+* **The opportunity engine only analyses.** It reads in-memory snapshots, has no provider reference and no execution path (tested). Opportunities are indicative and carry a "not financial advice, verify on Binance" disclaimer.
+* **No net profit without verified costs** ([ADR 0012](docs/decisions/0012-verified-tariffs-and-profitability-gate.md)). A single gate computes net figures, and only when every charge is verified, in force and applicable. Tariffs and reviews are append-only. Reviews are recorded with an operator command, never over HTTP. Settlement profiles (`*.local.toml`) are git-ignored operator files.
 * **Stored market data is minimized** (ADR 0008). Advertiser nicknames are never stored or logged: they become an HMAC-SHA256 pseudonym keyed by `ADVERTISER_PSEUDONYM_KEY`. Ad-level rows are kept 7 days, summaries 90 days, then purged automatically. Ingestion is off by default.
 * **No authentication yet.** Run on localhost or a protected private network only (Compose binds to 127.0.0.1). Production refuses to start without `PRIVATE_DEPLOYMENT_ACKNOWLEDGED=true`. Do not expose the dashboard or API publicly. Authentication arrives in Phase 10 (design in ADR 0006).
 
@@ -21,7 +22,7 @@ Report privately to Wilsoft Labs (do not open a public issue). Include reproduct
 | No credentials are sent to any provider (ingestion uses the same public endpoints) | Tested (`test_binance_sends_no_credentials`) |
 | `ADVERTISER_PSEUDONYM_KEY` is a secret: server-side only, ≥ 32 characters, required when ingestion is on | `SecretStr`, startup validation; only the 32-hex-character pseudonym reaches the database and the API |
 
-**Binance API keys** are not needed through Phase 03. If created later: **"Enable Reading" only**, IP-restricted to the server, **never** enable withdrawals, trading or universal transfer, and rotate on suspicion.
+**Binance API keys** are not needed through Phase 03A. If created later: **"Enable Reading" only**, IP-restricted to the server, **never** enable withdrawals, trading or universal transfer, and rotate on suspicion.
 
 ## Built-in controls
 * Strict settings validation (fail closed). Binance host allow-list. Wildcard CORS rejected.
@@ -34,7 +35,7 @@ Report privately to Wilsoft Labs (do not open a public issue). Include reproduct
 * Containers: non-root user (UID 10001), slim/alpine images, no build tools at runtime, health checks.
 * Dependency audits in CI: `pip-audit --strict`, `pnpm audit --prod --audit-level high`. Lockfiles: `uv.lock`, `pnpm-lock.yaml`.
 * Tests refuse destructive operations on any database not named `*_test`.
-* Database constraints guard stored data: positive prices and amounts, consistent counts, pseudonym format, at most one open alert per provider and type.
+* Database constraints guard stored data: positive prices and amounts, consistent counts, pseudonym format, at most one open alert per provider and type, no net profit without a passed gate, append-only tariffs and reviews.
 
 ## Threat model
-See [docs/security/THREAT_MODEL.md](docs/security/THREAT_MODEL.md). It covers credential theft, fake market data, stale advertisements, merchant impersonation, payment fraud, unauthorized access, calculation errors, provider outages, database compromise and accidental trade execution.
+See [docs/security/THREAT_MODEL.md](docs/security/THREAT_MODEL.md). It covers credential theft, fake market data, stale advertisements, merchant impersonation, payment fraud, unauthorized access, calculation errors, provider outages, database compromise, accidental trade execution, and misleading or tampered tariffs.

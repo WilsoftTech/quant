@@ -98,6 +98,8 @@ def material(evaluation: Evaluation) -> tuple[object, ...]:
         evaluation.total_costs,
         evaluation.net_profit,
         evaluation.profitability,
+        evaluation.gate.blockers,
+        evaluation.cost_profile_sha256,
         evaluation.size_bound_by,
     )
 
@@ -120,7 +122,9 @@ def _end(tracked: TrackedOpportunity, reason: EndReason, now: datetime) -> Track
         if reason is EndReason.NO_LONGER_QUALIFIES
         else OpportunityState.EXPIRED
     )
-    return tracked.model_copy(update={"state": state, "ended_at": now, "end_reason": reason})
+    # The wall clock can step back; an end before the detection would never be storable.
+    ended_at = max(now, tracked.detected_at)
+    return tracked.model_copy(update={"state": state, "ended_at": ended_at, "end_reason": reason})
 
 
 def advance(
