@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Final
 from zoneinfo import ZoneInfo
 
-from anyio import to_thread
+from anyio import Lock, to_thread
 
 from app.domain.costs import CostBook
 from app.domain.profitability import ResolvedCosts
@@ -42,6 +42,9 @@ class CostService:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._book: CostBook | None = None
         self._resolved: ResolvedCosts | None = None
+        # One reload at a time, read and install together: reloads that overlapped could finish
+        # out of order, and an older copy would then undo a revocation already loaded.
+        self._reload = Lock()
 
     @property
     def max_age(self) -> timedelta:
@@ -52,8 +55,9 @@ class CostService:
 
         if self.repository is None:
             return
-        book = await to_thread.run_sync(self.repository.load, self._clock())
-        self._book, self._resolved = book, None
+        async with self._reload:
+            book = await to_thread.run_sync(self.repository.load, self._clock())
+            self._book, self._resolved = book, None
 
     async def refresh_if_due(self) -> None:
         """Reload when the copy is old. A failure is logged, never raised."""

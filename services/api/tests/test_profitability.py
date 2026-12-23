@@ -189,6 +189,19 @@ def test_percentage_fee_rounds_the_sellable_quantity_down() -> None:
     assert rest.amount > 0
 
 
+def test_the_largest_sale_that_also_covers_a_percentage_fee() -> None:
+    costs = verified_costs(p2p_sell=tariff(SELL_FEE, S.P2P_TAKER, bracket(ratio="0.1")))
+    p = project(facts(), costs)
+    # 200 received: selling 200 - 10 % = 180 would leave 2 unsold. 181.81 + 18.181 fits;
+    # 181.82 + 18.182 does not.
+    assert p.asset_received == D("200")
+    assert p.asset_sold == D("181.81")
+    rest = next(x for x in p.lines if x.kind is LineKind.ROUNDING)
+    assert rest.charged == D("0.009")
+    # A sell minimum of 181 is reachable, so it does not block.
+    assert project(facts(sell_minimum=D("181")), costs).asset_sold == D("181.81")
+
+
 def test_fiat_rounds_against_the_user() -> None:
     f = facts(
         quantity=D("1.33"), buy_price=D("3700.37"), sell_price=D("3760.41"), sell_minimum=D(0)
@@ -451,6 +464,15 @@ def test_bounds_leave_room_for_the_sending_charge() -> None:
     assert _bounds(verified_costs(mtn_send=capped)) == (D("5000000"), False, None)
 
 
+def test_an_unverified_tariff_keeps_the_approved_capital_ceiling() -> None:
+    unverified = [pending(t) if t.key == MTN_RECEIVE else approved(t) for t in tariffs()]
+    costs = ResolvedCosts(book(unverified, [approved(settlement(capital="1000000"))]), TODAY)
+    assert _bounds(costs) == (D("1000000"), True, None)
+    usd = cost_bounds(costs, MTN, MTN, asset="USDT", fiat="USD", minor_units=2)
+    assert (usd.max_payment, usd.payment_limited_by_capital) == (None, False)
+    assert codes(facts(), costs) == {C.TARIFF_UNVERIFIED}  # still no net figure
+
+
 def test_simulation_has_no_profit_and_no_totals_until_everything_is_verified() -> None:
     assert not {f for f in CostSimulation.model_fields if "profit" in f or "net" in f}
     done = simulate_costs(facts(), verified_costs())
@@ -465,6 +487,19 @@ def test_simulation_has_no_profit_and_no_totals_until_everything_is_verified() -
     missing = simulate_costs(facts(), verified_costs(mtn_send=None))
     unknown = next(c for c in missing.charges if c.tariff_key == MTN_SEND)
     assert unknown.charge is None  # never zero
+
+
+def test_simulated_charges_follow_the_money_like_the_projection() -> None:
+    sim = simulate_costs(facts(), verified_costs(WITHDRAWN))
+    tax = next(c for c in sim.charges if c.tariff_key == MTN_TAX)
+    assert (tax.basis, tax.charge) == (D("735740"), D("3679"))  # the cash, not 752,000
+    fiat = [c.charge for c in sim.charges if c.basis_currency == "UGX"]
+    assert sum(c for c in fiat if c is not None) == sim.total_costs == D("20379")
+    sell = simulate_costs(
+        facts(), verified_costs(p2p_sell=tariff(SELL_FEE, S.P2P_TAKER, bracket(ratio="0.1")))
+    )
+    fee = next(c for c in sell.charges if c.tariff_key == SELL_FEE)
+    assert (fee.basis, fee.charge) == (D("181.81"), D("18.181"))  # on the quantity sold
 
 
 def test_maker_and_taker_use_their_own_tariffs() -> None:

@@ -6,14 +6,17 @@ prove that real opportunities exist on Binance.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from itertools import count
 
+import anyio
 import pytest
+from anyio import to_thread
 
-from app.domain.costs import CostBook
+from app.domain.costs import CostBook, CostProblem
 from app.domain.ingestion import plan_queries
 from app.domain.market import MarketAdvertisement, TradeDirection
 from app.domain.opportunity import Profitability, Thresholds
@@ -222,6 +225,32 @@ async def test_a_revoked_tariff_withdraws_the_net_figure_before_the_next_evaluat
     found = engine.find(before.id)
     assert found is not None
     assert blockers(found) == [BlockerCode.COSTS_CHANGED]
+
+
+async def test_an_older_reload_cannot_undo_a_revocation_already_loaded() -> None:
+    entered, release = threading.Event(), threading.Event()
+
+    class Stalling(FakeCostRepository):
+        """The first load reads the stored book, then stalls before returning it."""
+
+        def load(self, now: datetime) -> CostBook:
+            read = super().load(now)
+            if self.loads == 1:
+                entered.set()
+                release.wait(5)
+            return read
+
+    store = Stalling(verified_book())
+    costs = CostService(store, timezone="Africa/Kampala", clock=FakeClock())
+    revoked = [rejected(t) if t.key == MTN_SEND else approved(t) for t in tariffs()]
+    async with anyio.create_task_group() as group:
+        group.start_soon(costs.refresh)  # reads the approved book
+        await to_thread.run_sync(entered.wait, 5)
+        store.book = book(revoked, [approved(settlement())])  # the operator revokes
+        group.start_soon(costs.refresh)
+        await anyio.sleep(0.05)  # an unserialized second reload would install the revocation here
+        release.set()  # ...and the first one would then restore the approved copy
+    assert isinstance(costs.current().tariff(MTN_SEND), CostProblem)
 
 
 async def test_costs_that_cannot_be_refreshed_stop_supporting_a_net_figure() -> None:

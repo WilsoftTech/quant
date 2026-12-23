@@ -148,6 +148,21 @@ class CostRepository:
         )
         return list(session.execute(statement).scalars())
 
+    # Tariffs and the profile share one namespace: the CLI and ``add_review`` look a key up as a
+    # tariff first, so a profile named like a tariff could never be reviewed, and append-only
+    # storage leaves no way to rename it.
+    @staticmethod
+    def _tariff_key_taken(session: Session, key: str) -> bool:
+        statement = select(TariffVersionRecord.id).where(TariffVersionRecord.tariff_key == key)
+        return session.execute(statement.limit(1)).first() is not None
+
+    @staticmethod
+    def _profile_key_taken(session: Session, key: str) -> bool:
+        statement = select(SettlementProfileRecord.id).where(
+            SettlementProfileRecord.profile_key == key
+        )
+        return session.execute(statement.limit(1)).first() is not None
+
     def load(self, now: datetime) -> CostBook:
         with self._db.transaction() as session:
             tariffs: dict[str, list[TariffVersion]] = defaultdict(list)
@@ -166,6 +181,11 @@ class CostRepository:
 
         digest = content_hash(tariff)
         with self._db.transaction() as session:
+            if self._profile_key_taken(session, tariff.key):
+                raise CostStoreError(
+                    f"{tariff.key!r} is already the settlement profile's key; "
+                    "give the tariff another key"
+                )
             rows = self._tariff_rows(session, tariff.key)
             if rows and rows[-1].content_sha256 == digest:
                 return ImportResult(tariff.key, rows[-1].version, digest, created=False)
@@ -217,6 +237,10 @@ class CostRepository:
                 raise CostStoreError(
                     f"the settlement profile is called {rows[-1].profile_key!r}; "
                     "import a new version of it"
+                )
+            if self._tariff_key_taken(session, profile.key):
+                raise CostStoreError(
+                    f"{profile.key!r} is already a tariff's key; give the profile another key"
                 )
             if rows and rows[-1].content_sha256 == digest:
                 return ImportResult(profile.key, rows[-1].version, digest, created=False)

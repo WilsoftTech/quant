@@ -122,6 +122,11 @@ def test_unknown_is_never_zero_and_zero_needs_evidence() -> None:
     assert free.verification_gaps() == []
     unproven = free.model_copy(update={"zero_evidence": None})
     assert "zero_evidence" in unproven.verification_gaps()[0]
+    capped = tariff("capped", S.WALLET_SEND, bracket(fixed="1", maximum="0"))
+    assert capped.brackets[0].charge(D("1000")) == 0  # a zero clamp is a zero charge too
+    assert capped.verification_gaps() == []
+    unproven_cap = capped.model_copy(update={"zero_evidence": None})
+    assert "zero_evidence" in unproven_cap.verification_gaps()[0]
     unstated = tariff("d-1", S.WALLET_SEND, bracket(fixed="1"), deduction=None)
     assert "deducted" in unstated.verification_gaps()[0]
     withdrawal = tariff("w-1", S.AGENT_WITHDRAWAL, bracket(fixed="1"))

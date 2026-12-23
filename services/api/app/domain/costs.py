@@ -130,7 +130,9 @@ class TariffBracket(CostModel):
 
     @property
     def is_free(self) -> bool:
-        return not (self.fixed or self.ratio or self.minimum)
+        """Whether every covered amount is charged zero, including through a zero ``maximum``."""
+
+        return self.maximum == 0 or not (self.fixed or self.ratio or self.minimum)
 
     def covers(self, amount: Decimal) -> bool:
         return self.min_amount <= amount and (self.max_amount is None or amount <= self.max_amount)

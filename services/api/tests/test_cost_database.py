@@ -149,6 +149,22 @@ def test_reviews_that_must_be_refused(repository: CostRepository) -> None:
     assert all(not v.reviews for vs in repository.load(T0).tariffs.values() for v in vs)
 
 
+def test_a_tariff_and_the_profile_cannot_share_a_key(repository: CostRepository) -> None:
+    # Lookups try tariffs first: a profile named like a tariff could never be reviewed.
+    store(repository, SEND)
+    with pytest.raises(CostStoreError, match="already a tariff's key"):
+        store(repository, settlement(key=MTN_SEND))
+    profile = settlement(key="my-profile")
+    store(repository, profile)
+    with pytest.raises(CostStoreError, match="already the settlement profile's key"):
+        store(repository, tariff("my-profile", TariffService.WALLET_SEND, bracket(fixed="1")))
+    book = repository.load(T0)
+    assert set(book.tariffs) == {MTN_SEND}
+    assert [p.content.key for p in book.profiles] == ["my-profile"]
+    verify(repository, profile)  # still reviewable
+    assert not isinstance(repository.load(T0).profile(TODAY), CostProblem)
+
+
 def test_a_value_the_columns_cannot_hold_is_refused_not_rounded(repository: CostRepository) -> None:
     precise = tariff(MTN_SEND, TariffService.WALLET_SEND, bracket(ratio="0.00000000005"))
     with pytest.raises(ValueError, match="hash"):

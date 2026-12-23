@@ -66,9 +66,9 @@ The current withdrawal-tax law was **not** confirmed: the 2025 Excise Duty amend
 |---|---|
 | `ruff format --check .`, `ruff check .` | Clean |
 | `mypy` (strict) | No issues in 99 files |
-| `pytest`, without database | **311 passed** |
-| `pytest -m database`, throwaway local PostgreSQL 17 databases | **38 passed** (12 + 6 + 20), including migration round trip and model parity |
-| `pnpm typecheck`, `lint`, `test`, `build` | Pass, clean, **71 passed**, 14 pages built |
+| `pytest`, without database | **315 passed** (311 before the PR #5 fixes) |
+| `pytest -m database`, throwaway local PostgreSQL 17 databases | **38 passed** (12 + 6 + 20), including migration round trip and model parity. After the PR #5 fixes: **39 passed** in one run against local `wilsoft_quant_test` |
+| `pnpm typecheck`, `lint`, `test`, `build` | Pass, clean, **71 passed**, 14 pages built. After the PR #5 fixes: pass, clean, **74 passed**, build succeeds |
 | `alembic upgrade head`, `current`, `check` on Neon `production` (operator approval) | `0003` → `0004_verified_tariffs (head)`, no drift. No opportunities were stored, so no net figure was cleared. |
 | `docker compose config -q` | Valid |
 | Headless Chrome, real tariffs, mock market data | Desktop and 390 px render; no console errors |
@@ -90,6 +90,17 @@ CodeRabbit's 23 findings on PR #4 were read after it had been merged. Two no lon
 * Rounding could exceed a fiat limit or the capital ceiling by less than 1 UGX.
 
 Each behavioural fix in the engine has a test that fails on the previous code. The merchant-history fix is covered by a database test.
+
+### Review of Phase 03A (PR #5)
+CodeRabbit raised 10 findings on PR #5 (3 major, 7 minor). All 10 were confirmed in the code and fixed on this branch. Each code fix has a test, and each test was seen to fail on the previous code.
+* **Profile and tariff keys could collide.** The CLI and `add_review` look up a tariff first, so a profile named like a tariff could never be reviewed, and append-only storage gives no way to rename it. An import is now refused when the other kind already uses the key, in either order.
+* **Overlapping reloads could undo a revocation.** A reload that started earlier but finished later could put back the approved copy. Reloads now run one at a time, reading and installing the book together.
+* **The sell order was undersized.** A percentage sell fee left more than step rounding unsold (200 received at 10 %: 180 sold instead of 181.81), and this could block a reachable sell minimum. The engine now sells the largest amount, in venue steps, that still covers its own fee, bracket by bracket. A balance with no published fee still blocks.
+* **The capital ceiling was dropped.** While a tariff was unverified, the approved profile's ceiling no longer bounded the payment, and the result reported `NO_CAPITAL_CEILING`. It now bounds the payment. Net figures stay blocked.
+* **The cost simulator priced later charges on the wrong amounts.** Later rail charges were priced on gross proceeds, and the sell fee on the full quantity, so the charges did not add up to the total. With a complete plan, each charge now shows the amount and charge from the projection's own ledger.
+* **A zero `maximum` was not treated as free.** Such a bracket charges nothing, yet it could be verified without the source's statement that the service is free. Now it cannot.
+* **Interface fixes.** A minimum-only charge was labelled "Free". A simulator result stayed visible after its inputs were edited. The revision history did not reload after a review.
+* **Documentation.** The threat model now says the flush interval is not a revocation deadline. While reloads fail, the old copy stays usable for up to three intervals (45 minutes at 900 s).
 
 ### Required test coverage
 
@@ -117,7 +128,7 @@ Migration `0004` is applied to Neon (2026-12-21). The tariffs are **not** import
 ## 7. Known limitations
 * A verification proves which text was approved, not that the judgement was right. The reviewer name is not authenticated.
 * Provider pages are not monitored. A tariff change is noticed on import or when the verification lapses (at most 180 days).
-* A revocation reaches the engine at the next reload: at least 60 s, or 15 minutes with `INGESTION_FLUSH_INTERVAL_SECONDS=900`. Restarting applies it at once.
+* A revocation reaches the engine at the next successful reload. A reload is due after one interval (at least 60 s, or 15 minutes with `INGESTION_FLUSH_INTERVAL_SECONDS=900`) and runs with the next ingestion cycle. While reloads fail, the old copy stays usable for up to three intervals (45 minutes at 900 s). Restarting applies a revocation at once. See the threat model.
 * Triggers block `UPDATE` and `DELETE`, not `TRUNCATE` or a database owner.
 * Migration `0004` clears net figures stored by Phase 03. A downgrade does not restore the columns; the originals remain in `details`.
 * Worst case (3,600 combinations, all profitable before costs), one evaluation takes about 0.4 s blocked or 0.55 s with verified costs, and other requests wait that long.

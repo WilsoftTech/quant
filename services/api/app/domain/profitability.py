@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
-from decimal import ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from enum import StrEnum
 from functools import cached_property
 from typing import Final, Literal, cast
@@ -623,6 +623,42 @@ def _asset_charge(version: TariffVersion, amount: Decimal) -> Decimal:
     return round_crypto(_raw_charge(version, amount), ASSET_FEE_SCALE, SettlementSide.PAY)
 
 
+def _largest_sale(version: TariffVersion, received: Decimal, scale: int) -> Decimal | None:
+    """The most, in whole venue steps, that can be sold while ``received`` also covers its fee.
+
+    Within one bracket ``s + fee(s)`` only grows with ``s``, so each bracket is searched on its own
+    and the best of them is kept. None when no positive amount fits.
+    """
+
+    step = Decimal(1).scaleb(-scale)
+    sellable = quantize(received, scale, ROUND_FLOOR)
+    best: Decimal | None = None
+    with financial_context():
+        for bracket in version.content.brackets:
+            low = max(quantize(bracket.min_amount, scale, ROUND_CEILING), step)
+            high = sellable
+            if bracket.max_amount is not None:
+                high = min(high, quantize(bracket.max_amount, scale, ROUND_FLOOR))
+            if high < low:
+                continue
+
+            def fits(amount: Decimal) -> bool:
+                return amount + _asset_charge(version, amount) <= received
+
+            if not fits(low):
+                continue
+            first, last = 0, int((high - low) / step)
+            while first < last:  # largest number of extra steps that still fits
+                middle = (first + last + 1) // 2
+                if fits(low + middle * step):
+                    first = middle
+                else:
+                    last = middle - 1
+            found = low + first * step
+            best = found if best is None or found > best else best
+    return best
+
+
 def _too_small(subject: str) -> _CannotProjectError:
     return _CannotProjectError(
         Blocker(
@@ -652,6 +688,8 @@ class _Ledger:
     def __init__(self, facts: CycleFacts) -> None:
         self.facts = facts
         self.lines: list[ProjectionLine] = []
+        #: (tariff key, amount it was charged on, charge), in the order the money moved.
+        self.priced: list[tuple[str, Decimal, Decimal]] = []
 
     def proceeds(self, quantity: Decimal) -> Decimal:
         with financial_context():
@@ -661,6 +699,7 @@ class _Ledger:
     def charge(self, version: TariffVersion, amount: Decimal, rail: str) -> Decimal:
         fee = _fiat_charge(version, amount, self.facts.fiat_minor_units)
         tariff = version.content
+        self.priced.append((tariff.key, amount, fee))
         self.lines.append(
             ProjectionLine(
                 kind=LineKind.TAX
@@ -678,9 +717,10 @@ class _Ledger:
         return fee
 
     def exchange_fee(
-        self, version: TariffVersion, order: str, charged: Decimal, effect: Decimal
+        self, version: TariffVersion, order: str, basis: Decimal, charged: Decimal, effect: Decimal
     ) -> None:
         tariff = version.content
+        self.priced.append((tariff.key, basis, charged))
         self.lines.append(
             ProjectionLine(
                 kind=LineKind.CHARGE,
@@ -712,10 +752,9 @@ def _trade_asset(ledger: _Ledger, plan: _Plan) -> tuple[Decimal, Decimal, Decima
         sellable = quantize(received, facts.asset_scale, ROUND_FLOOR)
         if sellable <= 0:
             raise _too_small("the P2P buy order")
-        sold = quantize(
-            received - _asset_charge(sell_tariff, sellable), facts.asset_scale, ROUND_FLOOR
-        )
-        if sold <= 0:
+        _asset_charge(sell_tariff, sellable)  # no published fee for the whole balance blocks
+        sold = _largest_sale(sell_tariff, received, facts.asset_scale)
+        if sold is None:
             raise _too_small("the P2P sell order")
         sell_fee = _asset_charge(sell_tariff, sold)
         remainder = received - sold - sell_fee
@@ -727,8 +766,8 @@ def _trade_asset(ledger: _Ledger, plan: _Plan) -> tuple[Decimal, Decimal, Decima
         after_buy = ledger.proceeds(received)
         after_sell = ledger.proceeds(received - sell_fee)
         fiat = ledger.proceeds(sold)
-        ledger.exchange_fee(buy_tariff, "buy", buy_fee, full - after_buy)
-        ledger.exchange_fee(sell_tariff, "sell", sell_fee, after_buy - after_sell)
+        ledger.exchange_fee(buy_tariff, "buy", facts.quantity, buy_fee, full - after_buy)
+        ledger.exchange_fee(sell_tariff, "sell", sold, sell_fee, after_buy - after_sell)
         ledger.lines.append(
             ProjectionLine(
                 kind=LineKind.ROUNDING,
@@ -776,8 +815,8 @@ def _settle(ledger: _Ledger, plan: _Plan, balance: Decimal) -> tuple[Decimal, De
     return cash, retained + balance
 
 
-def _project(facts: CycleFacts, plan: _Plan) -> NetProjection:
-    minor, ledger = facts.fiat_minor_units, _Ledger(facts)
+def _project(facts: CycleFacts, plan: _Plan, ledger: _Ledger | None = None) -> NetProjection:
+    minor, ledger = facts.fiat_minor_units, ledger or _Ledger(facts)
     with financial_context():
         fiat_paid = round_fiat(facts.quantity * facts.buy_price, minor, SettlementSide.PAY)
         received, sold, fiat_received = _trade_asset(ledger, plan)
@@ -999,7 +1038,17 @@ def _build_bounds(
     plan, _ = _plan(costs, buy_rail, sell_rail, asset, fiat)
     if plan is None:
         profile = costs.profile
-        return CostBounds(max_ad_share=profile.max_ad_share) if profile else CostBounds()
+        if profile is None:
+            return CostBounds()
+        if (profile.asset, profile.fiat) != (asset, fiat):
+            return CostBounds(max_ad_share=profile.max_ad_share)
+        # The approved capital still bounds the payment while a charge is unverified. Without
+        # verified charges no room is left for them, and the gate keeps any net figure blocked.
+        return CostBounds(
+            max_payment=profile.capital_ceiling,
+            payment_limited_by_capital=True,
+            max_ad_share=profile.max_ad_share,
+        )
     pay, ceiling = plan.tariffs[_PAY_STEP][0], plan.profile.capital_ceiling
     largest = pay.content.largest_amount
     max_payment = ceiling if largest is None else min(ceiling, largest)
@@ -1099,6 +1148,17 @@ def simulate_costs(
     minor, profile = facts.fiat_minor_units, costs.profile
     route = profile.route(facts.buy_rail, facts.sell_rail) if profile else None
     plan, blockers = _plan(costs, facts.buy_rail, facts.sell_rail, facts.asset, facts.fiat, roles)
+    totals: NetProjection | None = None
+    # With a complete plan each charge is shown as the projection really priced it: on the
+    # quantity sold and on the balance at its step, so the charges add up to the total.
+    priced: list[tuple[str, Decimal, Decimal]] = []
+    if plan is not None:
+        ledger = _Ledger(facts)
+        try:
+            totals = _project(facts, plan, ledger)
+            priced = ledger.priced
+        except _CannotProjectError as exc:
+            blockers = [exc.blocker]
     charges: list[SimulatedCharge] = []
     if profile is not None and route is not None and costs.book is not None:
         with financial_context():
@@ -1114,6 +1174,11 @@ def simulate_costs(
             )
             exchange = need.rail is None
             basis = facts.quantity if exchange else paid if need.step == _PAY_STEP else received
+            charge = _price_for_review(version, basis, None if exchange else minor)
+            # Each key's charges were priced in route order, which is also the order of _needs.
+            match = next((i for i, item in enumerate(priced) if item[0] == need.key), None)
+            if match is not None:
+                _, basis, charge = priced.pop(match)
             charges.append(
                 SimulatedCharge(
                     where=need.where,
@@ -1122,16 +1187,10 @@ def simulate_costs(
                     verified=not isinstance(usable, Blocker),
                     basis=basis,
                     basis_currency=facts.asset if exchange else facts.fiat,
-                    charge=_price_for_review(version, basis, None if exchange else minor),
+                    charge=charge,
                     charge_currency=version.content.fee_currency if version else None,
                 )
             )
-    totals: NetProjection | None = None
-    if plan is not None:
-        try:
-            totals = _project(facts, plan)
-        except _CannotProjectError as exc:
-            blockers = [exc.blocker]
     return CostSimulation(
         outcome=route.outcome if route else None,
         charges=tuple(charges),

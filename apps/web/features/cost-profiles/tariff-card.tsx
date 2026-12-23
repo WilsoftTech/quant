@@ -136,7 +136,13 @@ function TariffDetails({ tariff, client }: { tariff: TariffView; client: ApiClie
 
       <section className="space-y-2">
         <h4 className={HEADING}>Revision history</h4>
-        <RevisionHistory tariffKey={tariff.key} client={client} />
+        {/* A new version, review or status reloads the history; it is still fetched only once
+            the card is opened. */}
+        <RevisionHistory
+          key={`${tariff.versions}:${latest.version}:${latest.status}:${latest.reviews.length}:${tariff.applied_version}`}
+          tariffKey={tariff.key}
+          client={client}
+        />
       </section>
     </>
   );

@@ -75,8 +75,22 @@ export function exactPercent(ratio: string): string {
   return `${formatDecimal(`${int}${padded.slice(0, 2)}.${padded.slice(2) || "0"}`, { maxFractionDigits: 18 })} %`;
 }
 
+const positive = (value: string | null): value is string => value !== null && !isZero(value);
+
+/** Whether the bracket charges nothing on any amount, as the API computes it. */
+export const isFree = (bracket: TariffBracket) =>
+  (bracket.maximum !== null && isZero(bracket.maximum)) ||
+  (isZero(bracket.fixed) && isZero(bracket.ratio) && !positive(bracket.minimum));
+
+/** A charge of the minimum alone: no fixed or percentage part, but a positive minimum. */
+const minimumOnly = (bracket: TariffBracket) =>
+  !isFree(bracket) && isZero(bracket.fixed) && isZero(bracket.ratio);
+
 /** "500", "0.5 % of the amount", "100 + 1 % (min 300, max 5,000)". A free bracket says so. */
 export function chargeText(bracket: TariffBracket): string {
+  if (isFree(bracket)) return "Free";
+  // Without a fixed or percentage part the charge is always the minimum.
+  if (minimumOnly(bracket)) return formatDecimal(bracket.minimum ?? "0");
   const parts: string[] = [];
   if (!isZero(bracket.fixed)) parts.push(formatDecimal(bracket.fixed));
   if (!isZero(bracket.ratio)) parts.push(exactPercent(bracket.ratio));
@@ -84,15 +98,16 @@ export function chargeText(bracket: TariffBracket): string {
     bracket.minimum !== null && `min ${formatDecimal(bracket.minimum)}`,
     bracket.maximum !== null && `max ${formatDecimal(bracket.maximum)}`,
   ].filter(Boolean);
-  return `${parts.join(" + ") || "Free"}${limits.length ? ` (${limits.join(", ")})` : ""}`;
+  return `${parts.join(" + ")}${limits.length ? ` (${limits.join(", ")})` : ""}`;
 }
 
 /** One-line summary of a tariff for its collapsed card. */
 export function chargeSummary({ brackets, fee_currency }: TariffVersionView): string {
   if (brackets.length === 0) return "Charge unknown";
   if (brackets.length > 1) return `${brackets.length} brackets`;
-  const text = chargeText(brackets[0]);
-  return isZero(brackets[0].fixed) ? text : `${text} ${fee_currency}`;
+  const [bracket] = brackets;
+  const text = chargeText(bracket);
+  return isZero(bracket.fixed) && !minimumOnly(bracket) ? text : `${text} ${fee_currency}`;
 }
 
 const DATE = new Intl.DateTimeFormat("en-GB", {

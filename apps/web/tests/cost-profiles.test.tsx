@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { CostProfilesView } from "@/features/cost-profiles/cost-profiles-view";
 import { chargeSummary, chargeText, exactPercent, formatDate } from "@/features/cost-profiles/labels";
+import { TariffCard } from "@/features/cost-profiles/tariff-card";
 import { createApiClient } from "@/lib/api/client";
 
 import { costProfiles, simulation, stubFetch, tariff, tariffDetail, tariffVersion } from "./fixtures";
@@ -47,6 +48,11 @@ describe("labels", () => {
     expect(chargeSummary(tax)).toBe("0.5 %");
     expect(chargeSummary(tariffVersion({ brackets: [{ ...free, fixed: "500" }] }))).toBe("500 UGX");
     expect(chargeSummary(tariffVersion({ brackets: [] }))).toBe("Charge unknown");
+    // A minimum alone is a charge, and a zero maximum makes any bracket free.
+    expect(chargeText({ ...free, minimum: "100" })).toBe("100");
+    expect(chargeSummary(tariffVersion({ brackets: [{ ...free, minimum: "100" }] }))).toBe("100 UGX");
+    expect(chargeText({ ...free, minimum: "0" })).toBe("Free");
+    expect(chargeText({ ...free, fixed: "1", maximum: "0" })).toBe("Free");
     expect(formatDate("2026-01-01")).toBe("01 Jan 2026");
     expect(formatDate(null)).toBe("not stated");
   });
@@ -121,6 +127,19 @@ describe("Cost profiles", () => {
     expect(within(card).getByText("Charges of this version")).toBeInTheDocument();
   });
 
+  it("reloads the revision history when the tariff is reviewed", async () => {
+    const routes: Routes = { "/tariffs/mtn-send": { body: tariffDetail(tariff(), [tariffVersion()]) } };
+    const client = createApiClient("http://localhost:8000/api/v1", stubFetch(routes));
+    const { rerender } = render(<TariffCard tariff={tariff()} client={client} />);
+    const card = await openTariff();
+    expect(await within(card).findByText("Nobody has reviewed this version.")).toBeInTheDocument();
+    const verified = tariff({ status: "VERIFIED", reviews: [VERIFIED] }, { usable: true, applied_version: 1 });
+    routes["/tariffs/mtn-send"] = { body: tariffDetail(verified, [verified.latest]) };
+    rerender(<TariffCard tariff={verified} client={client} />);
+    expect(await within(card).findByText(/by Jane Reviewer/)).toBeInTheDocument();
+    expect(within(card).queryByText("Nobody has reviewed this version.")).not.toBeInTheDocument();
+  });
+
   it("distinguishes a missing database from an empty one", async () => {
     const empty = { tariffs: [] };
     const { unmount } = renderView({ "/cost-profiles": { body: costProfiles(empty) } });
@@ -174,5 +193,33 @@ describe("Cost simulator", () => {
     expect(screen.getByText("incomplete")).toBeInTheDocument();
     expect(screen.getByText("Tariff mtn-send is unverified.")).toBeInTheDocument();
     expect(screen.queryByText(/net profit \(/i)).not.toBeInTheDocument();
+  });
+
+  it("clears a result once an input changes", async () => {
+    const query =
+      "/simulation?buy_rail=MTNMobileMoney&sell_rail=MTNMobileMoney&quantity=200&buy_price=3700&sell_price=3760&buy_role=TAKER&sell_role=TAKER";
+    renderView({ "/cost-profiles": { body: costProfiles() }, [query]: { body: simulation() } });
+    await screen.findByText("Cost simulator");
+    fill("Quantity (USDT)", "200");
+    fill("Buy price (UGX)", "3700");
+    fill("Sell price (UGX)", "3760");
+    fireEvent.click(screen.getByRole("button", { name: "Show costs" }));
+    await screen.findByRole("table", { name: "Steps of this route" });
+    fill("Quantity (USDT)", "100");
+    expect(screen.queryByRole("table", { name: "Steps of this route" })).not.toBeInTheDocument();
+  });
+
+  it("ignores a response to inputs edited while it was pending", async () => {
+    const query =
+      "/simulation?buy_rail=MTNMobileMoney&sell_rail=MTNMobileMoney&quantity=200&buy_price=3700&sell_price=3760&buy_role=TAKER&sell_role=TAKER";
+    renderView({ "/cost-profiles": { body: costProfiles() }, [query]: { body: simulation() } });
+    await screen.findByText("Cost simulator");
+    fill("Quantity (USDT)", "200");
+    fill("Buy price (UGX)", "3700");
+    fill("Sell price (UGX)", "3760");
+    fireEvent.click(screen.getByRole("button", { name: "Show costs" }));
+    fill("Quantity (USDT)", "100"); // before the response arrives
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole("table", { name: "Steps of this route" })).not.toBeInTheDocument();
   });
 });

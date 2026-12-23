@@ -61,8 +61,12 @@ export function CostSimulator({
   const [result, setResult] = useState<Result>({ status: "idle" });
   const latest = useRef(0);
 
-  const set = <K extends keyof CostSimulationInput>(key: K, value: CostSimulationInput[K]) =>
+  // An edit makes any result, shown or still pending, describe inputs no longer on screen.
+  const set = <K extends keyof CostSimulationInput>(key: K, value: CostSimulationInput[K]) => {
+    latest.current += 1;
+    setResult({ status: "idle" });
     setInput((current) => ({ ...current, [key]: value }));
+  };
 
   async function submit(event: FormEvent) {
     event.preventDefault();
