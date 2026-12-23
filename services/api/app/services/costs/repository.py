@@ -10,8 +10,9 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.database.models import (
@@ -32,6 +33,14 @@ from app.domain.costs import (
     content_hash,
     review_problems,
 )
+
+#: Transaction-scoped advisory lock taken by every import. The key checks of a tariff and of the
+#: profile read two tables, so only a shared lock stops two imports passing them at once.
+_IMPORT_LOCK: Final = 0x57514330  # "WQC0"
+
+
+def _lock_imports(session: Session) -> None:
+    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _IMPORT_LOCK})
 
 
 class CostStoreError(ValueError):
@@ -181,6 +190,7 @@ class CostRepository:
 
         digest = content_hash(tariff)
         with self._db.transaction() as session:
+            _lock_imports(session)  # held until commit
             if self._profile_key_taken(session, tariff.key):
                 raise CostStoreError(
                     f"{tariff.key!r} is already the settlement profile's key; "
@@ -232,6 +242,7 @@ class CostRepository:
     ) -> ImportResult:
         digest = content_hash(profile)
         with self._db.transaction() as session:
+            _lock_imports(session)  # held until commit
             rows = self._profile_rows(session)
             if rows and rows[-1].profile_key != profile.key:
                 raise CostStoreError(

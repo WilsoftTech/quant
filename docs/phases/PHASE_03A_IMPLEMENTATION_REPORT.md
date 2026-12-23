@@ -67,7 +67,7 @@ The current withdrawal-tax law was **not** confirmed: the 2025 Excise Duty amend
 | `ruff format --check .`, `ruff check .` | Clean |
 | `mypy` (strict) | No issues in 99 files |
 | `pytest`, without database | **315 passed** (311 before the PR #5 fixes) |
-| `pytest -m database`, throwaway local PostgreSQL 17 databases | **38 passed** (12 + 6 + 20), including migration round trip and model parity. After the PR #5 fixes: **39 passed** in one run against local `wilsoft_quant_test` |
+| `pytest -m database`, throwaway local PostgreSQL 17 databases | **38 passed** (12 + 6 + 20), including migration round trip and model parity. After the PR #5 fixes: **41 passed** in one run against local `wilsoft_quant_test` |
 | `pnpm typecheck`, `lint`, `test`, `build` | Pass, clean, **71 passed**, 14 pages built. After the PR #5 fixes: pass, clean, **74 passed**, build succeeds |
 | `alembic upgrade head`, `current`, `check` on Neon `production` (operator approval) | `0003` → `0004_verified_tariffs (head)`, no drift. No opportunities were stored, so no net figure was cleared. |
 | `docker compose config -q` | Valid |
@@ -93,7 +93,7 @@ Each behavioural fix in the engine has a test that fails on the previous code. T
 
 ### Review of Phase 03A (PR #5)
 CodeRabbit raised 10 findings on PR #5 (3 major, 7 minor). All 10 were confirmed in the code and fixed on this branch. Each code fix has a test, and each test was seen to fail on the previous code.
-* **Profile and tariff keys could collide.** The CLI and `add_review` look up a tariff first, so a profile named like a tariff could never be reviewed, and append-only storage gives no way to rename it. An import is now refused when the other kind already uses the key, in either order.
+* **Profile and tariff keys could collide.** The CLI and `add_review` look up a tariff first, so a profile named like a tariff could never be reviewed, and append-only storage gives no way to rename it. An import is now refused when the other kind already uses the key, in either order. CodeRabbit's re-review then found that two imports at the same moment could both pass that check. Every import now takes one shared transaction-scoped advisory lock and holds it until commit.
 * **Overlapping reloads could undo a revocation.** A reload that started earlier but finished later could put back the approved copy. Reloads now run one at a time, reading and installing the book together.
 * **The sell order was undersized.** A percentage sell fee left more than step rounding unsold (200 received at 10 %: 180 sold instead of 181.81), and this could block a reachable sell minimum. The engine now sells the largest amount, in venue steps, that still covers its own fee, bracket by bracket. A balance with no published fee still blocks.
 * **The capital ceiling was dropped.** While a tariff was unverified, the approved profile's ceiling no longer bounded the payment, and the result reported `NO_CAPITAL_CEILING`. It now bounds the payment. Net figures stay blocked.

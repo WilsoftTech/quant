@@ -7,6 +7,7 @@ append-only, so tests clean up with TRUNCATE, which the triggers do not cover.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -58,6 +59,8 @@ from tests.test_ingestion_service import fixture_handler
 pytestmark = pytest.mark.database
 
 D = Decimal
+#: The advisory-lock key of cost imports, repeated so the test also runs on code without it.
+IMPORT_LOCK = 0x57514330
 PROFILES = Path(__file__).resolve().parents[1] / "cost_profiles"
 SEND = tariff(MTN_SEND, TariffService.WALLET_SEND, bracket(fixed="500", ratio="0.005"))
 _CLEAN = (
@@ -163,6 +166,28 @@ def test_a_tariff_and_the_profile_cannot_share_a_key(repository: CostRepository)
     assert [p.content.key for p in book.profiles] == ["my-profile"]
     verify(repository, profile)  # still reviewable
     assert not isinstance(repository.load(T0).profile(TODAY), CostProblem)
+
+
+@pytest.mark.parametrize("item", [SEND, settlement(key="my-profile")], ids=["tariff", "profile"])
+def test_imports_wait_for_each_other(
+    repository: CostRepository,
+    migrated: Database,  # noqa: F811
+    item: Tariff | SettlementProfile,
+) -> None:
+    # Both key checks read two tables, so a concurrent import must wait until the other commits.
+    done = threading.Event()
+
+    def run() -> None:
+        store(repository, item)
+        done.set()
+
+    with migrated.transaction() as session:
+        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": IMPORT_LOCK})
+        worker = threading.Thread(target=run)
+        worker.start()
+        assert not done.wait(0.5), "the import did not wait for the lock"
+    worker.join(10)
+    assert done.is_set()
 
 
 def test_a_value_the_columns_cannot_hold_is_refused_not_rounded(repository: CostRepository) -> None:
