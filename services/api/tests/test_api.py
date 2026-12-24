@@ -89,7 +89,7 @@ def test_system_info_reports_mock_mode_and_safety(client: TestClient) -> None:
     data = body["data"]
     assert data["data_mode"] == "MOCK"
     assert data["active_provider"] == "mock"
-    assert data["phase"] == "PHASE_04"
+    assert data["phase"] == "PHASE_05"
     assert data["timezone"] == "Africa/Kampala"
     assert data["default_pair"] == {"asset": "USDT", "fiat": "UGX"}
     assert data["authentication"] == "not_implemented"
@@ -100,7 +100,9 @@ def test_system_info_reports_mock_mode_and_safety(client: TestClient) -> None:
         "payment_automation_enabled": False,
         "financial_mutation_endpoints": 0,
     }
-    assert all(i["status"] == "reserved_inactive" for i in data["integrations"])
+    statuses = {i["name"]: i["status"] for i in data["integrations"]}
+    assert statuses.pop("telegram_alerts") == "disabled"  # Phase 05: off unless configured
+    assert all(status == "reserved_inactive" for status in statuses.values())
     assert body["meta"]["request_id"] == response.headers["X-Request-ID"]
 
 

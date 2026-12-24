@@ -508,3 +508,48 @@ class OpportunityRecord(Base):
         Index("ix_opportunities_state", "state"),
         Index("ix_opportunities_detected_at", "detected_at"),
     )
+
+
+class NotificationDelivery(Base):
+    """One alert decision: sent, suppressed (and why) or failed (and why). Phase 05.
+
+    ``dedup_key`` makes every decision happen once: one "new" and one "ended" message per
+    opportunity, one per provider-alert transition, one digest a day. Only a hash of the text is
+    stored, with a short title; the text itself can be rebuilt from the opportunity row.
+    """
+
+    __tablename__ = "notification_deliveries"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    dedup_key: Mapped[str] = mapped_column(String(200), unique=True)
+    channel: Mapped[str] = mapped_column(String(16))
+    kind: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16))
+    #: Suppression reason or delivery error code. Never Telegram's free text.
+    reason: Mapped[str | None] = mapped_column(String(48))
+    subject: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(200))
+    data_mode: Mapped[str | None] = mapped_column(String(8))
+    payload_sha256: Mapped[str | None] = mapped_column(String(64))
+    attempts: Mapped[int] = mapped_column(SmallInteger, default=0)
+    http_status: Mapped[int | None] = mapped_column(SmallInteger)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('OPPORTUNITY_NEW', 'OPPORTUNITY_ENDED', 'PROVIDER_ALERT_OPENED', "
+            "'PROVIDER_ALERT_RESOLVED', 'DAILY_DIGEST', 'TEST')",
+            name="kind",
+        ),
+        CheckConstraint("status IN ('SENT', 'SUPPRESSED', 'FAILED')", name="status"),
+        CheckConstraint(
+            "(status = 'SENT' AND sent_at IS NOT NULL AND reason IS NULL) OR "
+            "(status <> 'SENT' AND sent_at IS NULL AND reason IS NOT NULL)",
+            name="status_fields",
+        ),
+        CheckConstraint("data_mode IS NULL OR data_mode IN ('LIVE', 'MOCK')", name="mode"),
+        CheckConstraint("payload_sha256 IS NULL OR payload_sha256 ~ '^[0-9a-f]{64}$'", name="sha"),
+        CheckConstraint("attempts >= 0", name="attempts"),
+        Index("ix_notification_deliveries_decided_at", "decided_at"),
+    )

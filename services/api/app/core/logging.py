@@ -31,6 +31,9 @@ _KEY_VALUE = re.compile(
 )
 _AUTH_SCHEME = re.compile(r"(?i)\b(bearer|basic)(\s+)([A-Za-z0-9._~+/=-]{8,})")
 _URL_CREDENTIALS = re.compile(r"([a-z][a-z0-9+.-]*://[^:/\s@]+:)([^@\s]+)(@)")
+#: Telegram bot tokens (``<bot id>:<secret>``), bare or as the ``/bot<token>/`` URL segment
+#: (docs/api/TELEGRAM_BOT_API.md §5). The token is part of every Bot API URL.
+_TELEGRAM_TOKEN = re.compile(r"(?<![A-Za-z0-9])(bot)?[0-9]{6,12}:[A-Za-z0-9_-]{30,}")
 
 #: Standard ``LogRecord`` attributes; anything else on a record is a structured field.
 _RESERVED_ATTRS: Final = frozenset(
@@ -42,7 +45,8 @@ _RESERVED_ATTRS: Final = frozenset(
 def redact_text(text: str) -> str:
     """Remove secrets from free text."""
 
-    result = _URL_CREDENTIALS.sub(lambda m: f"{m.group(1)}{REDACTED}{m.group(3)}", text)
+    result = _TELEGRAM_TOKEN.sub(lambda m: f"{m.group(1) or ''}{REDACTED}", text)
+    result = _URL_CREDENTIALS.sub(lambda m: f"{m.group(1)}{REDACTED}{m.group(3)}", result)
     result = _KEY_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", result)
     return _AUTH_SCHEME.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", result)
 

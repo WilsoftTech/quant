@@ -175,6 +175,30 @@ Migration `0004_verified_tariffs`. Design: [ADR 0012](../decisions/0012-verified
 
 The status of a tariff is not stored. It is derived from its versions, their latest reviews and the current date, so it cannot disagree with the history.
 
+## Tables: Phase 05 (alert delivery)
+
+Migration `0005_notification_deliveries`. Design: [ADR 0015](../decisions/0015-telegram-alert-delivery.md).
+
+### `notification_deliveries`
+One row per alert decision: sent, suppressed (and why) or failed (and why).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` PK (identity) | |
+| `dedup_key` | `varchar(200)` unique | kind, subject and qualifier: one "new" and one "ended" message per opportunity, one per provider-alert transition, one digest per local day. Inserted with `ON CONFLICT DO NOTHING`, never overwritten |
+| `channel` | `varchar(16)` | `telegram` |
+| `kind` | `varchar(32)` | `OPPORTUNITY_NEW`, `OPPORTUNITY_ENDED`, `PROVIDER_ALERT_OPENED`, `PROVIDER_ALERT_RESOLVED`, `DAILY_DIGEST`, `TEST` |
+| `status` | `varchar(16)` | `SENT`, `SUPPRESSED`, `FAILED` |
+| `reason` | `varchar(48)` | suppression reason or our error code (never Telegram's text). CHECK: null exactly when `SENT` |
+| `subject` | `varchar(64)` | opportunity id, `provider:alert_type` or the digest date |
+| `title` | `varchar(200)` | short label (pair and rails, or the alert type) |
+| `data_mode` | `varchar(8)` | `LIVE` / `MOCK` / null |
+| `payload_sha256` | `varchar(64)` | hash of the message text; the text itself is not stored |
+| `attempts`, `http_status` | `smallint` | requests made; last HTTP status on failure |
+| `decided_at`, `sent_at` | `timestamptz` | CHECK: `sent_at` set exactly when `SENT` |
+
+Index on `decided_at`. Rows are written on the ingestion flush schedule. **Retention: 90 days** (`NOTIFICATION_RETENTION_DAYS`, purged at most hourly).
+
 ## Financial column types
 
 `app/database/types.py`. Floating-point column types are never used for money.

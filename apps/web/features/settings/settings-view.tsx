@@ -64,22 +64,27 @@ export function SettingsView() {
             </dl>
             <div>
               <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-fg-subtle">
-                Reserved integrations
+                Integrations
               </h3>
               <ul className="flex flex-wrap gap-2">
                 {system.data.info.integrations.map((integration) => (
                   <li key={integration.name}>
                     <Badge
+                      tone={integration.status === "active" ? "positive" : "neutral"}
                       title={
-                        integration.planned_phase.startsWith("PHASE_")
-                          ? `Planned for ${integration.planned_phase}`
-                          : "Not scheduled in any phase yet"
+                        integration.status !== "reserved_inactive"
+                          ? `Delivered in ${integration.planned_phase}`
+                          : integration.planned_phase.startsWith("PHASE_")
+                            ? `Planned for ${integration.planned_phase}`
+                            : "Not scheduled in any phase yet"
                       }
                     >
                       {humanize(integration.name)} ·{" "}
-                      {integration.planned_phase.startsWith("PHASE_")
-                        ? integration.planned_phase.replace("_", " ")
-                        : humanize(integration.planned_phase)}
+                      {integration.status !== "reserved_inactive"
+                        ? humanize(integration.status)
+                        : integration.planned_phase.startsWith("PHASE_")
+                          ? integration.planned_phase.replace("_", " ")
+                          : humanize(integration.planned_phase)}
                     </Badge>
                   </li>
                 ))}

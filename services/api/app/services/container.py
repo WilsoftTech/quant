@@ -14,6 +14,9 @@ from app.services.health_records import make_health_recorder
 from app.services.ingestion.repository import IngestionRepository
 from app.services.ingestion.service import IngestionService, build_ingestion_service
 from app.services.markets import MarketService
+from app.services.notifications.channel import TelegramChannel
+from app.services.notifications.repository import NotificationRepository
+from app.services.notifications.service import AlertService, build_alert_service
 from app.services.opportunities.repository import OpportunityRepository
 from app.services.opportunities.service import OpportunityService, build_opportunity_service
 from app.services.provider_registry import ProviderRegistry, build_registry
@@ -30,14 +33,21 @@ class AppContainer:
     opportunity_repository: OpportunityRepository | None
     costs: CostService
     opportunities: OpportunityService
+    alerts: AlertService
+    #: Outbound client for the alert channel (separate from the market-data providers).
+    alert_client: httpx.AsyncClient | None = None
 
     async def start(self) -> None:
+        await self.alerts.start()
         await self.opportunities.start()
         await self.ingestion.start()
 
     async def aclose(self) -> None:
         await self.ingestion.stop()
         await self.opportunities.stop()
+        await self.alerts.stop()
+        if self.alert_client is not None:
+            await self.alert_client.aclose()
         await self.registry.aclose()
         if self.db is not None:
             self.db.dispose()
@@ -69,6 +79,25 @@ def build_container(
         refresh_seconds=settings.ingestion_flush_interval_seconds,
     )
     opportunity_repository = OpportunityRepository(db) if db is not None else None
+    opportunities = build_opportunity_service(settings, ingestion, opportunity_repository, costs)
+    alert_client: httpx.AsyncClient | None = None
+    channel: TelegramChannel | None = None
+    token = settings.telegram_bot_token
+    if settings.telegram_alerts_enabled and token is not None and settings.telegram_chat_id:
+        alert_client = httpx.AsyncClient(transport=transport, follow_redirects=False)
+        channel = TelegramChannel(
+            token=token,
+            chat_id=settings.telegram_chat_id,
+            client=alert_client,
+            timeout_seconds=settings.telegram_request_timeout_seconds,
+        )
+    alerts = build_alert_service(
+        settings,
+        channel=channel,
+        repository=NotificationRepository(db) if db is not None else None,
+        ingestion=ingestion,
+        opportunities=opportunities,
+    )
     return AppContainer(
         settings=settings,
         db=db,
@@ -78,5 +107,7 @@ def build_container(
         ingestion=ingestion,
         opportunity_repository=opportunity_repository,
         costs=costs,
-        opportunities=build_opportunity_service(settings, ingestion, opportunity_repository, costs),
+        opportunities=opportunities,
+        alerts=alerts,
+        alert_client=alert_client,
     )

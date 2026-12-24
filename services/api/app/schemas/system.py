@@ -26,7 +26,7 @@ class IntegrationStatus(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
-    status: Literal["reserved_inactive", "active"]
+    status: Literal["reserved_inactive", "active", "disabled"]
     planned_phase: str
 
 

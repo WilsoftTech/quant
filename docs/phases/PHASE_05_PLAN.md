@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Planned, not approved.** |
+| Status | **Approved 2026-12-24; implemented** ([report](PHASE_05_IMPLEMENTATION_REPORT.md)). |
 | Depends on | Phase 03 (opportunities), Phase 02 (provider alerts) |
 | UI section | `/alerts` (currently "Planned · Phase 05") |
 | Config already reserved | `TELEGRAM_ALERTS_ENABLED`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |

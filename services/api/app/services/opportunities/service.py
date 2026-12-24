@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Final
@@ -62,6 +62,8 @@ MAX_PENDING_WRITES: Final = 2000
 FRESH_STATES: Final = frozenset({FreshnessState.LIVE, FreshnessState.MOCK})
 
 Clock = Callable[[], datetime]
+#: Called with the opportunities an evaluation created or changed, as they may be shown now.
+ChangeListener = Callable[[Sequence[TrackedOpportunity]], Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,7 +130,14 @@ class OpportunityService:
         self._new_id = new_id or (lambda: str(uuid.uuid4()))
         #: Latest unwritten version of each changed opportunity, by public id.
         self._pending: dict[str, TrackedOpportunity] = {}
+        self._change_listeners: list[ChangeListener] = []
         self.state = OpportunityEngineState()
+
+    def add_change_listener(self, listener: ChangeListener) -> None:
+        """Run ``listener`` after every evaluation that changed something (Phase 05 alerts).
+        A failing listener never stops the engine."""
+
+        self._change_listeners.append(listener)
 
     # --- lifecycle ---------------------------------------------------------------------
     async def start(self) -> None:
@@ -178,8 +187,16 @@ class OpportunityService:
         """Ingestion cycle listener: evaluate, then persist if due."""
 
         await self.costs.refresh_if_due()
-        self.evaluate()
+        result = self.evaluate()
         await self.flush()
+        if result.changed and self._change_listeners:
+            # Net figures pass the read-time gate again, exactly as any reader would see them.
+            shown = [self.present(item) for item in result.changed]
+            for listener in self._change_listeners:
+                try:
+                    await listener(shown)
+                except Exception:
+                    logger.exception("opportunity change listener failed")
 
     # --- evaluation --------------------------------------------------------------------
     def _market(

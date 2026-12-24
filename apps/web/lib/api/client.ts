@@ -8,11 +8,14 @@ import type {
   CostProfileOverview,
   CostSimulationInput,
   CostSimulationView,
+  DeliveryStatus,
+  DeliveryView,
   HistoryBucket,
   IngestionStatus,
   LatestSnapshot,
   MerchantDetailView,
   MerchantSummaryView,
+  NotificationStatus,
   OpportunityEngineStatus,
   OpportunityView,
   ProviderHealth,
@@ -134,6 +137,13 @@ export function createApiClient(baseUrl: string = publicConfig.apiBaseUrl, fetch
       get<ApiEnvelope<LatestSnapshot[]>>("/markets/snapshots/latest", options),
     alerts: (state: "active" | "all" = "active", options?: RequestOptions) =>
       get<ApiEnvelope<AlertView[]>>(`/alerts?state=${state}`, options),
+    notificationStatus: (options?: RequestOptions) =>
+      get<ApiEnvelope<NotificationStatus>>("/notifications/status", options),
+    deliveries: (status: DeliveryStatus | "ALL" = "ALL", options?: RequestOptions) =>
+      get<ApiEnvelope<DeliveryView[]>>(
+        status === "ALL" ? "/notifications/deliveries" : `/notifications/deliveries?status=${status}`,
+        options,
+      ),
     opportunities: (state: "active" | "all" = "active", options?: RequestOptions) =>
       get<ApiEnvelope<OpportunityView[]>>(`/opportunities?state=${state}`, options),
     opportunity: (id: string, options?: RequestOptions) =>

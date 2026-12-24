@@ -22,6 +22,7 @@ from app.core.config import APP_VERSION, CURRENT_PHASE
 from app.core.errors import AppError, ErrorCode, ErrorResponse
 from app.domain.market import TradeDirection
 from app.domain.market_analytics import Bucket, market_analytics, spread_series
+from app.domain.notification import DeliveryStatus
 from app.domain.profitability import P2PRole, ResolvedCosts
 from app.domain.provider import DataFreshness, DataMode, ProviderHealth
 from app.schemas.analytics import AggregateHistory, AnalyticsSummary
@@ -35,6 +36,12 @@ from app.schemas.ingestion import (
     MarketHistory,
 )
 from app.schemas.markets import SupportedMarket
+from app.schemas.notifications import (
+    DeliveryView,
+    NotificationStatus,
+    delivery_view,
+    notification_status,
+)
 from app.schemas.opportunities import (
     MerchantDetailView,
     MerchantSummaryView,
@@ -52,6 +59,7 @@ from app.services.ingestion.views import (
     ingestion_status,
     latest_snapshots,
 )
+from app.services.notifications.repository import NotificationRepository
 from app.services.opportunities.repository import OpportunityRepository
 from app.services.opportunities.views import (
     current_merchants,
@@ -126,7 +134,6 @@ async def system_info(container: Container) -> ApiResponse[SystemInfo]:
     settings = container.settings
     active = container.registry.active()
     reserved = [
-        ("telegram_alerts", "PHASE_05"),
         ("coingecko", "DEFERRED"),  # optional in Phase 04; deferred by the operator
         ("ai_intelligence", "PHASE_08"),
         ("merchant_automation", "PHASE_09"),
@@ -144,8 +151,15 @@ async def system_info(container: Container) -> ApiResponse[SystemInfo]:
         ingestion_enabled=settings.ingestion_enabled,
         safety=SafetyStatus(),
         integrations=[
-            IntegrationStatus(name=name, status="reserved_inactive", planned_phase=phase)
-            for name, phase in reserved
+            IntegrationStatus(
+                name="telegram_alerts",
+                status="active" if container.alerts.enabled else "disabled",
+                planned_phase="PHASE_05",
+            ),
+            *(
+                IntegrationStatus(name=name, status="reserved_inactive", planned_phase=phase)
+                for name, phase in reserved
+            ),
         ],
     )
     return envelope(info)
@@ -374,6 +388,46 @@ async def get_analytics_summary(
         uptime=list(stats.uptime),
     )
     return envelope(summary, data_mode=provider.data_mode)
+
+
+@router.get(
+    "/notifications/status",
+    response_model=ApiResponse[NotificationStatus],
+    tags=["alerts"],
+    summary="Alert delivery: rules in effect, limits and delivery counters (no secrets)",
+)
+async def get_notification_status(container: Container) -> ApiResponse[NotificationStatus]:
+    settings = container.settings
+    configured = settings.telegram_bot_token is not None and bool(settings.telegram_chat_id)
+    return envelope(notification_status(container.alerts, credentials_configured=configured))
+
+
+@router.get(
+    "/notifications/deliveries",
+    response_model=ApiResponse[list[DeliveryView]],
+    tags=["alerts"],
+    summary="Alert decisions (sent, suppressed, failed), newest first",
+    responses=_STORAGE_ERRORS,
+)
+async def list_deliveries(
+    container: Container,
+    status: DeliveryStatus | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> ApiResponse[list[DeliveryView]]:
+    db = container.db
+    if db is None:
+        # Without a database, this process's own recent decisions.
+        records = container.alerts.recent(limit=limit, status=status)
+    else:
+        repository = NotificationRepository(db)
+        stored = await _read(lambda: repository.recent(limit=limit, status=status))
+        # Decisions not yet written (flush schedule) are merged in, never forced to storage.
+        unwritten = [
+            r for r in container.alerts.unwritten() if status is None or r.status is status
+        ]
+        merged = {r.dedup_key: r for r in [*stored, *unwritten]}
+        records = sorted(merged.values(), key=lambda r: r.decided_at, reverse=True)[:limit]
+    return envelope([delivery_view(r) for r in records])
 
 
 @router.get(

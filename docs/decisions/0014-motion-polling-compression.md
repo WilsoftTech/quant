@@ -31,5 +31,5 @@ The roadmap listed GSAP or Framer Motion for animation and allowed a push channe
 * History endpoints hit the database at most once a minute per open Markets tab.
 
 ## Revisit when
-* Ingestion runs faster than every 15 s, or alerts need sub-cycle delivery. Phase 05 sends alerts through Telegram, not the browser.
+* Ingestion runs faster than every 15 s, or alerts need sub-cycle delivery. Phase 05 sends alerts through Telegram, not the browser (ADR 0015).
 * Many concurrent viewers (Phase 10) make polling load measurable. Measure before adding caching or SSE.

@@ -17,9 +17,10 @@ Report privately to Wilsoft Labs (do not open a public issue). Include reproduct
 | Secrets only in server-side environment variables (`services/api/.env` locally; a host secret store in deployment) | `.env*` gitignored except `.env.example`; excluded from Docker build contexts |
 | Never in `NEXT_PUBLIC_*` (inlined into the browser bundle) | Documented in `apps/web/.env.example`; the frontend has no secret variables |
 | Masked in memory and representations | `pydantic.SecretStr` for every secret setting |
-| Never logged | Redaction filter on every log record (key names, `key=value`, bearer tokens, URL passwords, signatures). Access logs exclude query strings. |
+| Never logged | Redaction filter on every log record (key names, `key=value`, bearer tokens, URL passwords, signatures, Telegram bot tokens). Access logs exclude query strings. |
 | Never returned by the API | Tested (`test_secrets_never_appear_in_responses`); readiness errors are generic |
 | No credentials are sent to any provider (ingestion uses the same public endpoints) | Tested (`test_binance_sends_no_credentials`) |
+| `TELEGRAM_BOT_TOKEN` is a secret, and part of every Bot API URL (Phase 05) | `SecretStr`; sent only to `api.telegram.org`; delivery errors raised `from None` (no chained exception holds the URL); redaction of `bot<id>:<secret>` and `/bot<token>/` (tested); the API reports only whether it is configured (tested). If it leaks, revoke it with @BotFather. |
 | `ADVERTISER_PSEUDONYM_KEY` is a secret: server-side only, ≥ 32 characters, required when ingestion is on | `SecretStr`, startup validation; only the 32-hex-character pseudonym reaches the database and the API |
 
 **Binance API keys** are not needed through Phase 03A. If created later: **"Enable Reading" only**, IP-restricted to the server, **never** enable withdrawals, trading or universal transfer, and rotate on suspicion.

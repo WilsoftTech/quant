@@ -55,7 +55,6 @@ There are no queues, caches, workers or separate services. Market-data ingestion
 |---|---|
 | More exchanges (OKX, Bybit P2P, …) | New `MarketDataProvider` subclass + registry entry |
 | CoinGecko reference prices (deferred from Phase 04; reported as `DEFERRED` in `/system/info`) | A separate `ReferencePriceProvider` contract (not the P2P contract) |
-| Telegram alerts (Phase 05) | A notification service consuming opportunity lifecycle changes (`OpportunityService` already produces them per cycle) |
 | AI providers | A service behind an interface in `services/`, gated by `AI_ENABLED` |
 | Mobile-money providers | Read-only statement/reconciliation adapters (Phase 07). No payment initiation without a new ADR and review. |
 
@@ -157,6 +156,23 @@ market_snapshots (NUMERIC summaries, 90 d)
 * Large responses are gzip-compressed (ADR 0014).
 * Measured on 76,032 synthetic rows (local Postgres, median of 3, uncompressed): the 5m/72 h cross-rail aggregate takes 327 ms and is 528 KB (45 KB gzip); 1h/30 d 158 ms; 1d/90 d 71 ms; analytics 7 d 124 ms; 30 d 410 ms.
 
+## 6c. Alert delivery (Phase 05)
+
+```text
+IngestionService ──alert transition──▶ AlertService.on_provider_alert ─┐
+OpportunityService ──changes (present())─▶ AlertService.on_opportunity_changes ─┤ rules (domain/notification.py)
+                                                                                ▼
+          suppressed ─▶ audit row          queued (≤ 100) ─▶ worker task ─▶ TelegramChannel.sendMessage
+                                                               │ cap, spacing, retries, expiry
+                                                               ▼
+                                     notification_deliveries (sent / suppressed / failed, 90 d)
+```
+
+* The hooks only decide and queue; they never wait for Telegram. A failing hook is caught by the caller, so ingestion and the engine continue (tested).
+* Only `NET_PROFITABLE` opportunities with a passed gate can be announced, once they are ACTIVE by default. Rules, quiet hours, the hourly cap and Telegram's per-chat limits are applied in that order; every outcome is recorded ([ADR 0015](../decisions/0015-telegram-alert-delivery.md)).
+* `GET /notifications/status` reports the rules in effect, the limits and the counters, and says only whether credentials are configured. `GET /notifications/deliveries?status=` lists decisions newest first (stored rows plus those waiting for the next flush; a read never forces a write).
+* Outbound only, to `api.telegram.org`. Nothing from Telegram reaches the system.
+
 ## 7. Frontend
 
 * App Router with `cacheComponents` enabled. Pages are static shells, and live system data is fetched client-side from the API (`lib/api/client.ts`) with timeouts and abort handling.
@@ -166,6 +182,7 @@ market_snapshots (NUMERIC summaries, 90 d)
 * `/opportunities` polls `/opportunities/engine` and `/opportunities?state=active` every 15 s; each card shows projected net, or that net is withheld and why, data mode, freshness, warnings and an expandable cost breakdown. `/merchants` polls `/ingestion/status` and `/merchants` every 30 s and loads a counterparty's stored history on selection.
 * `/settings/cost-profiles` shows every tariff with its brackets, source, status, history and the review commands, plus a cost simulator.
 * **Phase 04.** Markets adds filters and sorting on the ad tables (in the browser, on the current snapshot), merchant grades (`/merchants`, every 5 min) and history charts (`/markets/history/aggregate`, every 60 s, six ranges from 6 h to 90 d) with a stale marker and a data table. Opportunities adds an Active / Recent toggle and a detail drawer with a freshness countdown and links to the underlying snapshot (`/markets#slice-<method>`) and counterparty (`/merchants#<pseudonym>`). `/analytics` polls `/analytics/summary` every 5 min. Charts use Lightweight Charts behind `lib/charts/adapter.ts`, the only place a decimal string becomes a number ([ADR 0013](../decisions/0013-chart-library-lightweight-charts.md)).
+* **Phase 05.** `/alerts` polls `/notifications/status`, `/notifications/deliveries` and `/alerts?state=all` every 30 s: rules in effect, delivery counters, every decision with its reason, and provider alerts.
 * Planned sections render an explicit "Planned · Phase N" page with no data.
 
 ## 8. Runtime and deployment (current)
@@ -180,5 +197,6 @@ market_snapshots (NUMERIC summaries, 90 d)
 * Rate limiting and health caches are per process (in memory). Multiple replicas need a shared store.
 * The client IP behind a proxy or tunnel is the proxy's IP (`proxy_headers` disabled), so rate limiting is effectively global behind Cloudflare. Revisit with trusted-proxy configuration at deployment.
 * The sync DB engine runs in worker threads. Phase 02 ingestion writes about 6 snapshots (≈ 105 ad rows) per ≈ 78 s cycle in one transaction, far below what this design handles; revisit only on measured need (ADR 0005).
+* Alert delivery is per process too: its queue, limits and dedup memory are not shared (ADR 0015).
 * Ingestion is single-instance and in-process (ADR 0007). Running several API processes with ingestion on would duplicate polling and writes, and each process would run its own opportunity engine, closing the other's open rows at start-up.
 * The engine evaluates every buy ad against every sell ad: with 3 rails and 20 ads per slice that is at most 3 × 3 × 20 × 20 = 3,600 pure-Decimal evaluations per cycle. Measured with all 3,600 profitable before costs: about 0.4 s blocked and 0.55 s with verified costs, once per cycle on the event loop (other requests wait that long).

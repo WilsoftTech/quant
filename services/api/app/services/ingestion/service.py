@@ -16,7 +16,7 @@ One asyncio task inside the API process polls the active provider for every plan
   ``INGESTION_FLUSH_INTERVAL_SECONDS`` so a serverless database can scale to zero. The newest
   result per query is always served from memory. Retention runs hourly, after a flush.
 * **Alerts.** Open/resolve transitions (unavailable, rate limited, stale) are persisted at
-  once and logged. Phase 05 delivers them to Telegram.
+  once, logged and passed to alert listeners (Phase 05 delivers them to Telegram).
 
 The service is single-instance by design: run the API with one worker while ingestion is on.
 """
@@ -74,6 +74,8 @@ Clock = Callable[[], datetime]
 Sleep = Callable[[float], Awaitable[None]]
 #: Called after every cycle (successful or not), e.g. by the opportunity engine (Phase 03).
 CycleListener = Callable[[], Awaitable[None]]
+#: Called on every alert transition: (condition, provider id, data mode, time, opened).
+AlertListener = Callable[[AlertCondition, str, DataMode, datetime, bool], Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,12 +188,19 @@ class IngestionService:
         self._task: asyncio.Task[None] | None = None
         self._cycle_lock = asyncio.Lock()
         self._listeners: list[CycleListener] = []
+        self._alert_listeners: list[AlertListener] = []
         self.state = IngestionState()
 
     def add_cycle_listener(self, listener: CycleListener) -> None:
         """Run ``listener`` after every cycle. A failing listener never stops ingestion."""
 
         self._listeners.append(listener)
+
+    def add_alert_listener(self, listener: AlertListener) -> None:
+        """Run ``listener`` on every alert open/resolve transition (Phase 05 delivery). A failing
+        listener never stops ingestion or the alert's storage."""
+
+        self._alert_listeners.append(listener)
 
     # --- read model --------------------------------------------------------------------
     @property
@@ -516,6 +525,11 @@ class IngestionService:
             log("alert opened", extra=extra)
         else:
             logger.info("alert resolved", extra=extra)
+        for listener in self._alert_listeners:
+            try:
+                await listener(condition, self.provider_id, self.data_mode, at, opened)
+            except Exception:
+                logger.exception("alert listener failed", extra=extra)
         repository = self._repository
         if repository is None:
             return

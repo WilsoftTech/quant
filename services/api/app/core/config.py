@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import time
 from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
@@ -20,7 +21,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from app.domain.currency import get_crypto_asset, get_fiat_currency
 
 APP_VERSION: Final = "0.3.1"
-CURRENT_PHASE: Final = "PHASE_04"
+CURRENT_PHASE: Final = "PHASE_05"
 
 #: Hosts the Binance adapter may contact. Prevents a mis-set base URL from sending traffic
 #: (or, in future phases, credentials) to an arbitrary host.
@@ -40,6 +41,8 @@ BINANCE_ALLOWED_HOSTS: Final = frozenset(
 #: Payment-method identifiers accepted in INGESTION_PAYMENT_METHODS (provider identifiers such
 #: as ``MTNMobileMoney``; letters, digits, ``_`` and ``-`` only).
 _PAYMENT_METHOD_ID: Final = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+#: Telegram chat ids: a (possibly negative) integer, or a public @channelusername.
+_TELEGRAM_CHAT_ID: Final = re.compile(r"^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$")
 #: Minimum length of the advertiser pseudonymization key (HMAC-SHA256).
 PSEUDONYM_KEY_MIN_LENGTH: Final = 32
 
@@ -151,10 +154,35 @@ class Settings(BaseSettings):
     withdrawals_enabled: bool = False
     payment_automation_enabled: bool = False
 
-    # --- Reserved for future phases (inactive) ----------------------------------------
+    # --- Telegram alerts (Phase 05, docs/decisions/0015) ----------------------------------
+    #: Off by default. On, it needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.
     telegram_alerts_enabled: bool = False
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
+    telegram_request_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    #: Operator cap on messages an hour. CRITICAL provider alerts and the digest are exempt.
+    telegram_max_messages_per_hour: int = Field(default=20, ge=1, le=1200)
+    #: Alert rules. Only net-profitable opportunities (costs verified) can ever be announced.
+    alert_opportunity_alerts_enabled: bool = True
+    alert_provider_alerts_enabled: bool = True
+    #: Announce an opportunity only when a second evaluation confirms it (ACTIVE).
+    alert_require_confirmation: bool = True
+    alert_min_net_return_ratio: Decimal = Field(default=Decimal(0), ge=0, le=1)
+    alert_min_net_profit: Decimal = Field(default=Decimal(0), ge=0)
+    #: Minimum fiat paid on the buy leg.
+    alert_min_size: Decimal = Field(default=Decimal(0), ge=0)
+    alert_min_merchant_score: Decimal = Field(default=Decimal(0), ge=0, le=1)
+    #: Payment rails both legs must use (comma-separated). Empty: every rail.
+    alert_rails: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    #: Local time (APP_TIMEZONE), HH:MM. Opportunity alerts are not sent in this window.
+    alert_quiet_hours_start: time | None = None
+    alert_quiet_hours_end: time | None = None
+    alert_daily_digest_enabled: bool = False
+    #: Local hour (0-23) at or after which the daily digest goes out.
+    alert_daily_digest_hour: int = Field(default=8, ge=0, le=23)
+    notification_retention_days: int = Field(default=90, ge=1, le=730)
+
+    # --- Reserved for future phases (inactive) ----------------------------------------
     coingecko_enabled: bool = False
     coingecko_api_key: SecretStr | None = None
     ai_enabled: bool = False
@@ -189,6 +217,8 @@ class Settings(BaseSettings):
 
     @field_validator(
         "telegram_chat_id",
+        "alert_quiet_hours_start",
+        "alert_quiet_hours_end",
         "ai_model",
         "openapi_enabled",
         "ingestion_stale_after_seconds",
@@ -200,7 +230,9 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("cors_allowed_origins", "ingestion_payment_methods", mode="before")
+    @field_validator(
+        "cors_allowed_origins", "ingestion_payment_methods", "alert_rails", mode="before"
+    )
     @classmethod
     def _parse_string_list(cls, value: object) -> object:
         if isinstance(value, str):
@@ -222,6 +254,16 @@ class Settings(BaseSettings):
             raise ValueError("INGESTION_PAYMENT_METHODS needs between 1 and 10 identifiers")
         if len(set(value)) != len(value):
             raise ValueError("INGESTION_PAYMENT_METHODS contains duplicates")
+        for identifier in value:
+            if not _PAYMENT_METHOD_ID.fullmatch(identifier):
+                raise ValueError(f"Invalid payment-method identifier {identifier!r}")
+        return value
+
+    @field_validator("alert_rails")
+    @classmethod
+    def _validate_alert_rails(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("ALERT_RAILS contains duplicates")
         for identifier in value:
             if not _PAYMENT_METHOD_ID.fullmatch(identifier):
                 raise ValueError(f"Invalid payment-method identifier {identifier!r}")
@@ -308,6 +350,18 @@ class Settings(BaseSettings):
                 "ADVERTISEMENT_RETENTION_DAYS must not exceed MARKET_SUMMARY_RETENTION_DAYS "
                 "(advertisement rows belong to market summaries)."
             )
+
+        if self.telegram_alerts_enabled:
+            if self.telegram_bot_token is None:
+                errors.append("TELEGRAM_ALERTS_ENABLED=true requires TELEGRAM_BOT_TOKEN.")
+            if self.telegram_chat_id is None:
+                errors.append("TELEGRAM_ALERTS_ENABLED=true requires TELEGRAM_CHAT_ID.")
+        if self.telegram_chat_id is not None and not _TELEGRAM_CHAT_ID.fullmatch(
+            self.telegram_chat_id
+        ):
+            errors.append("TELEGRAM_CHAT_ID must be a numeric chat id or an @channelusername.")
+        if (self.alert_quiet_hours_start is None) is not (self.alert_quiet_hours_end is None):
+            errors.append("ALERT_QUIET_HOURS_START and ALERT_QUIET_HOURS_END go together.")
 
         if self.market_data_provider is ProviderName.MOCK and not self.mock_data_enabled:
             errors.append(

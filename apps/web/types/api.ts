@@ -52,7 +52,7 @@ export interface SafetyStatus {
 
 export interface IntegrationStatus {
   name: string;
-  status: "reserved_inactive" | "active";
+  status: "reserved_inactive" | "active" | "disabled";
   planned_phase: string;
 }
 
@@ -694,4 +694,79 @@ export interface AnalyticsSummary {
   rails: RailStats[];
   pairs: PairStats[];
   uptime: DailyUptime[];
+}
+
+// --- Phase 05: alert delivery ------------------------------------------------------------
+
+export type NotificationKind =
+  | "OPPORTUNITY_NEW"
+  | "OPPORTUNITY_ENDED"
+  | "PROVIDER_ALERT_OPENED"
+  | "PROVIDER_ALERT_RESOLVED"
+  | "DAILY_DIGEST"
+  | "TEST";
+
+export type DeliveryStatus = "SENT" | "SUPPRESSED" | "FAILED";
+
+export interface AlertRulesView {
+  opportunity_alerts: boolean;
+  provider_alerts: boolean;
+  trigger_state: "DETECTED" | "ACTIVE";
+  requires_verified_net_profit: boolean;
+  min_net_return_ratio: string;
+  min_net_profit: string;
+  min_size: string;
+  min_merchant_score: string;
+  rails: string[];
+  /** Local time "HH:MM:SS" in `timezone`, or null. */
+  quiet_hours_start: string | null;
+  quiet_hours_end: string | null;
+  timezone: string;
+}
+
+export interface DeliveryLimitsView {
+  min_interval_seconds: number;
+  max_per_minute: number;
+  max_per_hour: number;
+  max_attempts: number;
+  opportunity_max_age_seconds: number;
+}
+
+export interface NotificationStatus {
+  enabled: boolean;
+  channel: string;
+  /** Whether a bot token and chat id are set. Their values are never sent to the browser. */
+  credentials_configured: boolean;
+  rules: AlertRulesView;
+  limits: DeliveryLimitsView;
+  digest_enabled: boolean;
+  digest_hour: number;
+  quiet_now: boolean;
+  queue_depth: number;
+  sent_last_hour: number;
+  sent_total: number;
+  suppressed_total: number;
+  failed_total: number;
+  last_sent_at: string | null;
+  last_failure_code: string | null;
+  last_failure_at: string | null;
+  pending_writes: number;
+  last_flush_failed: boolean;
+  retention_days: number;
+  generated_at: string;
+}
+
+export interface DeliveryView {
+  kind: NotificationKind;
+  status: DeliveryStatus;
+  /** Suppression reason or delivery error code. */
+  reason: string | null;
+  subject: string;
+  title: string;
+  channel: string;
+  data_mode: DataMode | null;
+  attempts: number;
+  http_status: number | null;
+  decided_at: string;
+  sent_at: string | null;
 }

@@ -85,9 +85,9 @@ export const NAV_ITEMS: readonly NavItem[] = [
     href: "/alerts",
     label: "Alerts",
     icon: Bell,
-    availability: "planned",
+    availability: "available",
     phase: "Phase 05",
-    description: "Telegram notifications for qualifying opportunities.",
+    description: "Telegram alerts: rules in effect, deliveries, suppressions and failures.",
   },
   {
     href: "/ai",

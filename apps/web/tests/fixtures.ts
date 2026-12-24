@@ -51,7 +51,10 @@ export function systemInfo(overrides: Partial<SystemInfo> = {}): ApiEnvelope<Sys
         payment_automation_enabled: false,
         financial_mutation_endpoints: 0,
       },
-      integrations: [{ name: "telegram_alerts", status: "reserved_inactive", planned_phase: "PHASE_05" }],
+      integrations: [
+        { name: "telegram_alerts", status: "disabled", planned_phase: "PHASE_05" },
+        { name: "ai_intelligence", status: "reserved_inactive", planned_phase: "PHASE_08" },
+      ],
       ...overrides,
     },
     meta: meta(),
