@@ -21,7 +21,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from app.domain.currency import get_crypto_asset, get_fiat_currency
 
 APP_VERSION: Final = "0.3.1"
-CURRENT_PHASE: Final = "PHASE_05"
+CURRENT_PHASE: Final = "PHASE_06"
 
 #: Hosts the Binance adapter may contact. Prevents a mis-set base URL from sending traffic
 #: (or, in future phases, credentials) to an arbitrary host.
@@ -182,6 +182,18 @@ class Settings(BaseSettings):
     alert_daily_digest_hour: int = Field(default=8, ge=0, le=23)
     notification_retention_days: int = Field(default=90, ge=1, le=730)
 
+    # --- Paper trading and backtesting (Phase 06, docs/decisions/0016, 0017) -------------
+    #: Off by default. On, a stored strategy runs forward on every ingestion cycle and records
+    #: simulated (PAPER) trades. It never places an order.
+    paper_trading_enabled: bool = False
+    paper_strategy_key: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{1,79}$")
+    #: Empty: the latest stored version.
+    paper_strategy_version: int | None = Field(default=None, ge=1)
+    paper_seed: int = Field(default=1, ge=0, le=2**62)
+    #: TOML file with an [assumptions] table. Empty: the documented conservative defaults.
+    paper_assumptions_file: str | None = None
+    simulation_retention_days: int = Field(default=180, ge=1, le=730)
+
     # --- Reserved for future phases (inactive) ----------------------------------------
     coingecko_enabled: bool = False
     coingecko_api_key: SecretStr | None = None
@@ -222,6 +234,9 @@ class Settings(BaseSettings):
         "ai_model",
         "openapi_enabled",
         "ingestion_stale_after_seconds",
+        "paper_strategy_key",
+        "paper_strategy_version",
+        "paper_assumptions_file",
         mode="before",
     )
     @classmethod
@@ -360,6 +375,16 @@ class Settings(BaseSettings):
             self.telegram_chat_id
         ):
             errors.append("TELEGRAM_CHAT_ID must be a numeric chat id or an @channelusername.")
+        if self.paper_trading_enabled:
+            if not self.ingestion_enabled:
+                errors.append(
+                    "PAPER_TRADING_ENABLED=true requires INGESTION_ENABLED=true (it runs on "
+                    "incoming snapshots)."
+                )
+            if self.database_url is None:
+                errors.append("PAPER_TRADING_ENABLED=true requires DATABASE_URL (paper ledger).")
+            if self.paper_strategy_key is None:
+                errors.append("PAPER_TRADING_ENABLED=true requires PAPER_STRATEGY_KEY.")
         if (self.alert_quiet_hours_start is None) is not (self.alert_quiet_hours_end is None):
             errors.append("ALERT_QUIET_HOURS_START and ALERT_QUIET_HOURS_END go together.")
 

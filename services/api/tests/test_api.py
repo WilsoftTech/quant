@@ -89,7 +89,7 @@ def test_system_info_reports_mock_mode_and_safety(client: TestClient) -> None:
     data = body["data"]
     assert data["data_mode"] == "MOCK"
     assert data["active_provider"] == "mock"
-    assert data["phase"] == "PHASE_05"
+    assert data["phase"] == "PHASE_06"
     assert data["timezone"] == "Africa/Kampala"
     assert data["default_pair"] == {"asset": "USDT", "fiat": "UGX"}
     assert data["authentication"] == "not_implemented"

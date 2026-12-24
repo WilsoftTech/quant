@@ -102,7 +102,7 @@ def test_readiness_reports_ingestion_without_blocking(client: TestClient) -> Non
 
 def test_system_info_reports_phase_two_and_ingestion_flag(client: TestClient) -> None:
     data = client.get("/api/v1/system/info").json()["data"]
-    assert data["phase"] == "PHASE_05"
+    assert data["phase"] == "PHASE_06"
     assert data["ingestion_enabled"] is False
     planned = {i["name"]: i["planned_phase"] for i in data["integrations"]}
     assert planned["coingecko"] == "DEFERRED"

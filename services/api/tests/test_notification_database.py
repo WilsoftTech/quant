@@ -190,7 +190,8 @@ def test_migration_adds_the_audit_table(migrated: Database) -> None:  # noqa: F8
         version = session.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
     assert {"dedup_key", "status", "reason", "payload_sha256", "decided_at"} <= columns
     assert "text" not in columns  # only a hash of the message is stored
-    assert version == "0005_notification_deliveries"
+    # Revisions are numbered; later phases add migrations on top of 0005.
+    assert version >= "0005_notification_deliveries"
 
 
 def test_deliveries_api_reads_the_audit_log(

@@ -199,6 +199,18 @@ One row per alert decision: sent, suppressed (and why) or failed (and why).
 
 Index on `decided_at`. Rows are written on the ingestion flush schedule. **Retention: 90 days** (`NOTIFICATION_RETENTION_DAYS`, purged at most hourly).
 
+## Tables: Phase 06 (paper trading and backtesting)
+
+Migration `0006_paper_trading` (reversible). Design: [ADR 0016](../decisions/0016-simulation-execution-assumptions.md), [ADR 0017](../decisions/0017-simulation-control-surface.md). Every run and trade is labelled `PAPER` by a check constraint. Paper books never mix with real ones (Phase 07).
+
+| Table | Holds | Key columns and constraints |
+|---|---|---|
+| `strategies` | One immutable version of a strategy | `strategy_key` + `version` unique; `description`; `content` (jsonb, decimals as strings); `content_sha256`; who imported it and when. **Append-only** (the `reject_history_change` trigger of `0004`). Retention: kept |
+| `simulation_runs` | One backtest or paper run: its inputs and results | `public_id` (uuid) unique; `kind` `BACKTEST` / `PAPER`; `result_mode` = `PAPER`; `status` `RUNNING` / `COMPLETED` / `STOPPED` / `FAILED` (CHECK: `finished_at` null exactly while running) and `end_reason`; FK to the strategy version and the provider (`RESTRICT`); `source_data_mode`; `seed`; `assumptions` (jsonb) and their hash; `stale_after_seconds`; data window; snapshots and ticks consumed; `inputs_sha256`, `results_sha256`; `cost_fingerprints` (jsonb); trade counts; `net_profit` `NUMERIC(38,8)`; `return_on_capital` `NUMERIC(20,10)`; `metrics` and `sensitivity` (jsonb). Index on `(kind, started_at)` |
+| `paper_trades` | One simulated cycle of a run | FK to the run (`CASCADE`); `sequence` unique per run; `result_mode` = `PAPER`; `outcome` (`COMPLETED`, `MISSED`, `CANCELLED`, `TIMED_OUT`, `STRANDED`, `ABANDONED`) and `miss_reason` (CHECK: set exactly when `MISSED`); detection, decision and release times (CHECK: decided ≥ detected); rails; `buy_price`, `sell_price` `NUMERIC(38,18)`; `quantity` `NUMERIC(38,18)`; `fiat_paid`, `capital_required`, `net_profit` `NUMERIC(38,8)` (CHECK: net null exactly when `ABANDONED`); `details` (jsonb: the full trade, cost lines and friction). Index on `(run_id, decided_at)` |
+
+**Retention:** finished runs and their trades, 180 days after they finished (`SIMULATION_RETENTION_DAYS`, purged at most hourly while paper trading runs). Strategies are kept.
+
 ## Financial column types
 
 `app/database/types.py`. Floating-point column types are never used for money.
@@ -212,7 +224,7 @@ Index on `decided_at`. Rows are written on the ingestion flush schedule. **Reten
 
 ## Deliberately not modelled yet
 
-Stored merchant scores (computed on read, ADR 0011), ledgers, accounts and portfolios (Phase 07), users and subscriptions (Phase 10). Each arrives with its own migration when its phase starts.
+Stored merchant scores (computed on read, ADR 0011), real (non-paper) ledgers, accounts and portfolios (Phase 07), users and subscriptions (Phase 10). Each arrives with its own migration when its phase starts.
 
 ## Environments and isolation
 

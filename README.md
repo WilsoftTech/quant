@@ -9,19 +9,20 @@
 
 ## Overview
 
-| Area | State after Phase 05 |
+| Area | State after Phase 06 |
 |---|---|
-| Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history and bucketed aggregates (SQL, NUMERIC), analytics summary, alerts, notification status and deliveries, opportunities, cost profiles and cost simulation, merchants; gzip for large responses |
+| Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history and bucketed aggregates (SQL, NUMERIC), analytics summary, alerts, notification status and deliveries, opportunities, paper-trading runs and strategies, cost profiles and cost simulation, merchants; gzip for large responses |
 | Market data | Mock provider (explicit opt-in, labelled *simulation*) and Binance P2P provider (public endpoints verified live 2026-12-20) |
 | Ingestion | In-process scheduler (off by default): polls every payment method in both directions, spaced requests, jittered exponential backoff, freshness/staleness, provider alerts, hourly retention ([ADR 0007](docs/decisions/0007-in-process-ingestion-scheduler.md)) |
 | Storage | NUMERIC snapshot summaries (90 days) and ad-level rows (7 days); advertiser nicknames replaced by an HMAC pseudonym ([ADR 0008](docs/decisions/0008-snapshot-storage-minimization-retention.md)); opportunities (ended ones 90 days) ; append-only tariffs, reviews and settlement profiles |
 | Opportunity engine | Same-rail and cross-rail buy-then-sell cycles after every ingestion cycle: sizing within every known bound, conservative rounding, thresholds, lifecycle `DETECTED → ACTIVE → EXPIRED / INVALIDATED`, merchant reliability score ([ADR 0010](docs/decisions/0010-opportunity-definition-lifecycle.md), [0011](docs/decisions/0011-merchant-reliability-score.md)) |
 | Costs | Versioned tariffs with source evidence and review history; explicit settlement routes; one profitability gate that withholds net profit unless every charge is verified, in force and applicable ([ADR 0012](docs/decisions/0012-verified-tariffs-and-profitability-gate.md)) |
 | Alerts | Telegram `sendMessage` to one chat, outbound only (off by default): net-profitable opportunities (verified costs only, once confirmed) and provider alerts; dedup, Telegram-safe spacing, hourly cap, bounded retries, quiet hours, daily digest; every decision audited ([ADR 0015](docs/decisions/0015-telegram-alert-delivery.md)) |
+| Paper trading | Deterministic backtests of versioned strategies over stored snapshots, with modelled latency, cancellations, timeouts, partial fills and transfer failures; metrics, sensitivity and bit-for-bit verification; optional forward paper run on live snapshots (off by default). Every result labelled `PAPER`; nothing is ever ordered ([ADR 0016](docs/decisions/0016-simulation-execution-assumptions.md), [0017](docs/decisions/0017-simulation-control-surface.md)) |
 | Financial core | Decimal-only money, quantity and rate types; documented rounding policy |
-| Database | SQLAlchemy 2 + Alembic (`0005`); Neon provisioned (Postgres only, at `0004`); local Postgres via Docker |
-| Frontend | Next.js terminal shell: overview; markets (ingestion status, alerts, filterable ad tables with merchant grades, price/spread/liquidity charts from 6 h to 90 d); opportunities (active and recent, detail drawer with cost breakdown, freshness countdown and links to the snapshot and counterparty); merchants (scores, stored history, deep links); analytics (rail comparison, daily and by-hour gross spread, provider uptime); alerts (rules in effect, deliveries, suppressions, failures); settings with cost profiles and cost simulator. Accessibility audited with axe in a real browser ([ADR 0013](docs/decisions/0013-chart-library-lightweight-charts.md), [0014](docs/decisions/0014-motion-polling-compression.md)) |
-| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0015, Telegram Bot API verification, phase plans and reports |
+| Database | SQLAlchemy 2 + Alembic (`0006`); Neon provisioned (Postgres only, at `0004`); local Postgres via Docker |
+| Frontend | Next.js terminal shell: overview; markets (ingestion status, alerts, filterable ad tables with merchant grades, price/spread/liquidity charts from 6 h to 90 d); opportunities (active and recent, detail drawer with cost breakdown, freshness countdown and links to the snapshot and counterparty); merchants (scores, stored history, deep links); analytics (rail comparison, daily and by-hour gross spread, provider uptime); alerts (rules in effect, deliveries, suppressions, failures); paper trading (runs, metrics, equity curve, cost breakdown, sensitivity, cycles, limitations); settings with cost profiles and cost simulator. Accessibility audited with axe in a real browser ([ADR 0013](docs/decisions/0013-chart-library-lightweight-charts.md), [0014](docs/decisions/0014-motion-polling-compression.md)) |
+| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0017, Telegram Bot API verification, phase plans and reports |
 
 ## Architecture
 
@@ -112,6 +113,8 @@ Key API settings:
 | `TELEGRAM_ALERTS_ENABLED` / `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | `false` / empty / empty | Alert delivery to one Telegram chat. On, it needs the token (from @BotFather, a secret) and a chat id. |
 | `ALERT_MIN_NET_RETURN_RATIO` / `ALERT_MIN_NET_PROFIT` / `ALERT_MIN_SIZE` / `ALERT_MIN_MERCHANT_SCORE` / `ALERT_RAILS` | `0` / `0` / `0` / `0` / all | Alert rules on top of the gate: only net-profitable opportunities are ever announced. |
 | `ALERT_QUIET_HOURS_START` / `_END`, `ALERT_DAILY_DIGEST_ENABLED` / `_HOUR`, `TELEGRAM_MAX_MESSAGES_PER_HOUR` | none, `false` / `8`, `20` | Quiet window (local time), daily digest, hourly cap. |
+| `PAPER_TRADING_ENABLED` / `PAPER_STRATEGY_KEY` / `PAPER_STRATEGY_VERSION` | `false` / empty / latest | Forward paper trading of one stored strategy on incoming snapshots (simulated only). On, it needs ingestion, a database and a key. |
+| `PAPER_SEED` / `PAPER_ASSUMPTIONS_FILE` / `SIMULATION_RETENTION_DAYS` | `1` / defaults / `180` | Seed and execution assumptions (TOML `[assumptions]`) of the paper run; retention of finished runs. |
 | `LIVE_TRADING_ENABLED`, `WITHDRAWALS_ENABLED`, `PAYMENT_AUTOMATION_ENABLED` | `false` | **Setting any to `true` aborts startup.** |
 
 The API validates configuration at startup and refuses unsafe combinations (mock or debug in production, wildcard CORS, non-Binance hosts, missing database in production, …).
@@ -170,6 +173,18 @@ uv run python -m scripts.cost_profiles verify mtn-ug-wallet-send --version 1 --s
 Copy-Item cost_profiles/example.toml cost_profiles/mine.local.toml
 ```
 A charge shown as unknown needs a corrected file with evidence, imported as a new version. A new version blocks the tariff until it is reviewed. `reject` also revokes an earlier verification.
+
+### Paper trading and backtests
+Everything here is simulated and labelled `PAPER`: no order is ever placed. A strategy can only enter cycles whose net figure passed the gate, so nothing is traded until a route's tariffs are verified. Run in `services/api` after `alembic upgrade head`:
+
+```powershell
+uv run python -m scripts.simulation strategy import strategies/example.toml --by "Your Name"   # adapt the limits first
+uv run python -m scripts.simulation backtest mtn-same-rail-example --days 7 --seed 1 --assumptions strategies/assumptions.toml --by "Your Name"
+uv run python -m scripts.simulation runs
+uv run python -m scripts.simulation show <run id>
+uv run python -m scripts.simulation verify <run id>   # replays it and compares the hashes
+```
+The Paper Trading page shows the runs. A forward run starts with the API when `PAPER_TRADING_ENABLED=true` and `PAPER_STRATEGY_KEY` are set (ingestion on).
 
 ## Docker
 
@@ -238,6 +253,11 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 | GET | `/api/v1/alerts?state=active\|all&limit=50` | Provider and data-quality alerts, newest first. 503 without a database. |
 | GET | `/api/v1/notifications/status` | Alert rules in effect, delivery limits and counters. Never returns the token or chat id. |
 | GET | `/api/v1/notifications/deliveries?status=SENT\|SUPPRESSED\|FAILED&limit=50` | Alert decisions, newest first (the audit log; this process's memory without a database) |
+| GET | `/api/v1/simulation/paper` | The forward paper runner: strategy, open cycles, results so far (PAPER) |
+| GET | `/api/v1/simulation/strategies` | Stored strategy versions. 503 without a database. |
+| GET | `/api/v1/simulation/runs?kind=all\|BACKTEST\|PAPER&limit=50` | Backtests and paper runs, newest first. 503 without a database. |
+| GET | `/api/v1/simulation/runs/{id}` | One run: assumptions, metrics, sensitivity, equity curve, limitations |
+| GET | `/api/v1/simulation/runs/{id}/cycles?limit=200` | The simulated cycles of a run, in order |
 | GET | `/api/v1/opportunities?state=active\|all&limit=50` | Active opportunities (memory, freshness re-checked) or recent history (database; 503 without one) |
 | GET | `/api/v1/opportunities/{id}` | One opportunity with its full cost breakdown, size bounds and warnings |
 | GET | `/api/v1/opportunities/engine` | Engine state, thresholds and counters |
@@ -251,6 +271,7 @@ Success: `{"data": …, "meta": {"request_id", "generated_at", "data_mode"}}`. E
 
 ## Current limitations
 * Read-only by design. Opportunities are analysis only; no accounting yet (see the roadmap). Telegram alerts are informational and outbound only, and no opportunity alert can go out until a route's tariffs are verified. Chart and analytics spreads are gross, before any cost.
+* Paper results rest on execution assumptions that are guesses until Phase 07 reconciliation, cover at most the 7 days of ad history, and model fills between snapshots instead of observing them. Past results do not predict future ones.
 * CoinGecko reference prices were deferred from Phase 04 and are not implemented.
 * No net profit is shown until every charge on a route is verified. The shipped tariffs are unverified, and 10 of 17 charges are not published in full by the provider. The Binance limit unit is still undocumented, so every opportunity carries a `LIMIT_UNIT_UNVERIFIED` warning (feasibility report §14).
 * Ingestion runs in the API process: one instance only (ADR 0007). Ad-level history covers 7 days. The opportunity engine runs only while ingestion is on.

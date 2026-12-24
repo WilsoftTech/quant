@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Planned, not approved.** |
+| Status | **Approved by the operator on 2026-12-24.** Implemented: see the [report](PHASE_06_IMPLEMENTATION_REPORT.md). |
 | Depends on | Phase 02 (recorded snapshots), Phase 03 (cost model, evaluator) |
 | Ends with | `docs/phases/PHASE_06_IMPLEMENTATION_REPORT.md` |
 

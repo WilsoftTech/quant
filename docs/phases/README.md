@@ -12,7 +12,7 @@ Wilsoft Quant is built in ten phases ([ROADMAP.md](../../ROADMAP.md)). Each phas
 | 03A | Verified cost profiles and profitability safety | Operator brief | [Report](PHASE_03A_IMPLEMENTATION_REPORT.md) | Implemented; net profit blocked until tariffs are verified |
 | 04 | Premium real-time trading dashboard | [Plan](PHASE_04_PLAN.md) | [Report](PHASE_04_IMPLEMENTATION_REPORT.md) | Implemented (CoinGecko deferred; screen-reader and physical-phone checks outstanding) |
 | 05 | Telegram opportunity alerts | [Plan](PHASE_05_PLAN.md) | [Report](PHASE_05_IMPLEMENTATION_REPORT.md) | Implemented (opportunity alerts gated on verified tariffs; always-on host not provisioned) |
-| 06 | Paper trading and strategy backtesting | [Plan](PHASE_06_PLAN.md) | | Planned |
+| 06 | Paper trading and strategy backtesting | [Plan](PHASE_06_PLAN.md) | [Report](PHASE_06_IMPLEMENTATION_REPORT.md) | Implemented (no trade possible until tariffs are verified; several-day forward run outstanding) |
 | 07 | Portfolio management and double-entry accounting | [Plan](PHASE_07_PLAN.md) | | Planned |
 | 08 | AI-powered market intelligence | [Plan](PHASE_08_PLAN.md) | | Planned |
 | 09 | Merchant management and authorized automation | [Plan](PHASE_09_PLAN.md) | | Planned (highest risk) |

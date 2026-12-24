@@ -228,6 +228,43 @@ def _limit_in_asset(
         return round_fiat(value, minor_units, side) / price
 
 
+def cycle_facts(
+    buy: Leg,
+    sell: Leg,
+    quantity: Decimal,
+    *,
+    pair: TradingPair,
+    data_mode: DataMode,
+    freshness: FreshnessState,
+    asset_scale: int = P2P_ASSET_SCALE,
+) -> CycleFacts:
+    """What the profitability gate needs to price buying ``quantity`` via ``buy`` and selling it
+    via ``sell``. Used by the evaluator and, for other sizes and later markets, by the Phase 06
+    simulator, so both price a cycle identically."""
+
+    minor = get_fiat_currency(pair.fiat).minor_units
+    return CycleFacts(
+        data_mode=data_mode,
+        freshness=freshness,
+        asset=pair.asset,
+        fiat=pair.fiat,
+        fiat_minor_units=minor,
+        asset_scale=asset_scale,
+        buy_rail=buy.payment_method_id,
+        sell_rail=sell.payment_method_id,
+        buy_price=buy.ad.price,
+        sell_price=sell.ad.price,
+        quantity=quantity,
+        buy_available=buy.ad.available_quantity,
+        sell_available=sell.ad.available_quantity,
+        sell_minimum=_limit_in_asset(
+            sell.ad.min_limit, sell.ad.limit_unit, sell.ad.price, minor, SettlementSide.PAY
+        ),
+        limits_verified=buy.ad.limit_unit_verified and sell.ad.limit_unit_verified,
+        counterparty_orders=(buy.ad.month_order_count, sell.ad.month_order_count),
+    )
+
+
 def _spread_ratio(buy_price: Decimal, sell_price: Decimal) -> Decimal:
     with financial_context():
         return quantize((sell_price - buy_price) / buy_price, RATIO_STORAGE_SCALE, ROUND_FLOOR)
@@ -323,23 +360,14 @@ def evaluate_cycle(
     # --- net result: only the gate may produce one -------------------------------------------
     limits_verified = buy.ad.limit_unit_verified and sell.ad.limit_unit_verified
     gate, projection = assess_cycle(
-        CycleFacts(
+        cycle_facts(
+            buy,
+            sell,
+            quantity,
+            pair=pair,
             data_mode=data_mode,
             freshness=freshness,
-            asset=pair.asset,
-            fiat=pair.fiat,
-            fiat_minor_units=minor,
             asset_scale=asset_scale,
-            buy_rail=buy_rail,
-            sell_rail=sell_rail,
-            buy_price=buy_price,
-            sell_price=sell_price,
-            quantity=quantity,
-            buy_available=buy.ad.available_quantity,
-            sell_available=sell.ad.available_quantity,
-            sell_minimum=sell_minimum,
-            limits_verified=limits_verified,
-            counterparty_orders=(buy.ad.month_order_count, sell.ad.month_order_count),
         ),
         costs,
     )

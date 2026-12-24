@@ -1,0 +1,20 @@
+# Example strategy (Phase 06). Fictitious limits: adapt them before importing.
+# Import:  uv run python -m scripts.simulation strategy import strategies/example.toml --by "<name>"
+# A strategy can only enter cycles whose net figure passed the profitability gate, so nothing is
+# traded in a backtest until every charge on the route is verified (docs/decisions/0012).
+
+[strategy]
+key = "mtn-same-rail-example"
+description = "Buy and sell USDT on MTN Mobile Money, small cycles, one at a time"
+asset = "USDT"
+fiat = "UGX"
+provider_id = "binance"
+buy_rails = ["MTNMobileMoney"]
+sell_rails = ["MTNMobileMoney"]
+min_net_profit = 2000          # UGX, strictly above
+min_net_return_ratio = 0.002   # 0.2 % of the capital required
+min_counterparty_score = 0.8   # merchant-score floor of the weaker counterparty
+capital_limit = 2000000        # UGX locked in open cycles at once
+max_open_cycles = 1
+max_trade_capital = 1000000    # UGX paid per cycle at most
+cooldown_seconds = 300

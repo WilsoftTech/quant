@@ -8,6 +8,7 @@ import type {
   CostProfileOverview,
   CostSimulationInput,
   CostSimulationView,
+  CycleListView,
   DeliveryStatus,
   DeliveryView,
   HistoryBucket,
@@ -18,9 +19,14 @@ import type {
   NotificationStatus,
   OpportunityEngineStatus,
   OpportunityView,
+  PaperStatusView,
   ProviderHealth,
   ProviderSummary,
   ReadinessReport,
+  RunDetailView,
+  RunListKind,
+  RunSummaryView,
+  StrategyView,
   SupportedMarket,
   SystemInfo,
   TariffDetail,
@@ -178,6 +184,19 @@ export function createApiClient(baseUrl: string = publicConfig.apiBaseUrl, fetch
       get<ApiEnvelope<MerchantSummaryView[]>>("/merchants", options),
     merchant: (advertiserKey: string, options?: RequestOptions) =>
       get<ApiEnvelope<MerchantDetailView>>(`/merchants/${encodeURIComponent(advertiserKey)}`, options),
+    simulationPaper: (options?: RequestOptions) =>
+      get<ApiEnvelope<PaperStatusView>>("/simulation/paper", options),
+    simulationStrategies: (options?: RequestOptions) =>
+      get<ApiEnvelope<StrategyView[]>>("/simulation/strategies", options),
+    simulationRuns: (kind: RunListKind = "all", options?: RequestOptions) =>
+      get<ApiEnvelope<RunSummaryView[]>>(`/simulation/runs?kind=${kind}`, options),
+    simulationRun: (id: string, options?: RequestOptions) =>
+      get<ApiEnvelope<RunDetailView>>(`/simulation/runs/${encodeURIComponent(id)}`, options),
+    simulationCycles: (id: string, limit = 200, options?: RequestOptions) =>
+      get<ApiEnvelope<CycleListView>>(
+        `/simulation/runs/${encodeURIComponent(id)}/cycles?limit=${limit}`,
+        options,
+      ),
   };
 }
 

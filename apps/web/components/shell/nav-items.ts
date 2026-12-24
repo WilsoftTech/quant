@@ -3,6 +3,7 @@ import {
   BarChart3,
   Bell,
   BrainCircuit,
+  FlaskConical,
   LayoutDashboard,
   ListOrdered,
   Settings,
@@ -88,6 +89,14 @@ export const NAV_ITEMS: readonly NavItem[] = [
     availability: "available",
     phase: "Phase 05",
     description: "Telegram alerts: rules in effect, deliveries, suppressions and failures.",
+  },
+  {
+    href: "/paper-trading",
+    label: "Paper trading",
+    icon: FlaskConical,
+    availability: "available",
+    phase: "Phase 06",
+    description: "Simulated strategy runs: backtests, the forward paper runner and their assumptions.",
   },
   {
     href: "/ai",

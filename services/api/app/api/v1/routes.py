@@ -25,6 +25,7 @@ from app.domain.market_analytics import Bucket, market_analytics, spread_series
 from app.domain.notification import DeliveryStatus
 from app.domain.profitability import P2PRole, ResolvedCosts
 from app.domain.provider import DataFreshness, DataMode, ProviderHealth
+from app.domain.strategy import RunKind
 from app.schemas.analytics import AggregateHistory, AnalyticsSummary
 from app.schemas.common import ApiResponse, envelope
 from app.schemas.costs import CostProfileOverview, CostSimulationView, TariffDetail
@@ -50,6 +51,14 @@ from app.schemas.opportunities import (
     OpportunityView,
 )
 from app.schemas.providers import ProviderSummary
+from app.schemas.simulation import (
+    CycleListView,
+    PaperStatusView,
+    RunDetailView,
+    RunListKind,
+    RunSummaryView,
+    StrategyView,
+)
 from app.schemas.system import IntegrationStatus, SafetyStatus, SystemInfo
 from app.services.costs.views import cost_profile_overview, cost_simulation, tariff_detail
 from app.services.ingestion.repository import HISTORY_MAX_POINTS, IngestionRepository
@@ -69,6 +78,8 @@ from app.services.opportunities.views import (
     polled_rails,
 )
 from app.services.provider_registry import UnknownProviderError, configured_pairs
+from app.services.simulation.repository import RunRecord, SimulationRepository
+from app.services.simulation.views import paper_status, run_detail, run_summary, strategy_view
 
 logger = logging.getLogger("app.api")
 
@@ -640,3 +651,104 @@ async def get_merchant(
         )
     view = merchant_detail(history, window_days=container.settings.advertisement_retention_days)
     return envelope(view, data_mode=container.ingestion.data_mode)
+
+
+# --- Phase 06: paper trading and backtesting (every result PAPER) --------------------------
+
+RunId = OpportunityId
+
+
+def _simulation_repository(container: Container) -> SimulationRepository:
+    if container.simulation_repository is None:
+        raise AppError(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Simulation storage is not configured (DATABASE_URL is not set).",
+            status_code=503,
+        )
+    return container.simulation_repository
+
+
+@router.get(
+    "/simulation/paper",
+    response_model=ApiResponse[PaperStatusView],
+    tags=["simulation"],
+    summary="The forward paper-trading runner: strategy, open cycles and results so far (PAPER)",
+)
+async def get_paper_status(container: Container) -> ApiResponse[PaperStatusView]:
+    view = paper_status(container.paper)
+    return envelope(view, data_mode=view.source_data_mode)
+
+
+@router.get(
+    "/simulation/strategies",
+    response_model=ApiResponse[list[StrategyView]],
+    tags=["simulation"],
+    summary="Stored strategy versions (imported with the operator CLI)",
+    responses=_STORAGE_ERRORS,
+)
+async def list_strategies(container: Container) -> ApiResponse[list[StrategyView]]:
+    repository = _simulation_repository(container)
+    stored = await _read(repository.strategies)
+    return envelope([strategy_view(s) for s in stored])
+
+
+@router.get(
+    "/simulation/runs",
+    response_model=ApiResponse[list[RunSummaryView]],
+    tags=["simulation"],
+    summary="Backtests and paper-trading runs, newest first (PAPER)",
+    responses=_STORAGE_ERRORS,
+)
+async def list_runs(
+    container: Container,
+    kind: RunListKind = "all",
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> ApiResponse[list[RunSummaryView]]:
+    repository = _simulation_repository(container)
+    wanted = None if kind == "all" else RunKind(kind)
+    runs = await _read(lambda: repository.list_runs(kind=wanted, limit=limit))
+    return envelope([run_summary(r) for r in runs])
+
+
+async def _run(container: Container, run_id: str) -> RunRecord:
+    repository = _simulation_repository(container)
+    run = await _read(lambda: repository.get_run(run_id))
+    if run is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Unknown run.", status_code=404)
+    return run
+
+
+@router.get(
+    "/simulation/runs/{run_id}",
+    response_model=ApiResponse[RunDetailView],
+    tags=["simulation"],
+    summary="One run: assumptions, metrics, sensitivity, equity curve and limitations (PAPER)",
+    responses=_STORAGE_LOOKUP_ERRORS,
+)
+async def get_run(run_id: RunId, container: Container) -> ApiResponse[RunDetailView]:
+    run = await _run(container, run_id)
+    repository = _simulation_repository(container)
+    trades = await _read(lambda: repository.run_trades(run_id))
+    trades += container.paper.unwritten(run_id)
+    view = run_detail(run, trades, now=container.ingestion.now())
+    return envelope(view, data_mode=run.source_data_mode)
+
+
+@router.get(
+    "/simulation/runs/{run_id}/cycles",
+    response_model=ApiResponse[CycleListView],
+    tags=["simulation"],
+    summary="The simulated cycles of one run, in order (PAPER)",
+    responses=_STORAGE_LOOKUP_ERRORS,
+)
+async def get_run_cycles(
+    run_id: RunId,
+    container: Container,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 200,
+) -> ApiResponse[CycleListView]:
+    run = await _run(container, run_id)
+    repository = _simulation_repository(container)
+    trades = await _read(lambda: repository.run_trades(run_id))
+    trades += container.paper.unwritten(run_id)
+    view = CycleListView(run_id=run_id, total=len(trades), cycles=trades[-limit:])
+    return envelope(view, data_mode=run.source_data_mode)

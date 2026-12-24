@@ -20,6 +20,8 @@ from app.services.notifications.service import AlertService, build_alert_service
 from app.services.opportunities.repository import OpportunityRepository
 from app.services.opportunities.service import OpportunityService, build_opportunity_service
 from app.services.provider_registry import ProviderRegistry, build_registry
+from app.services.simulation.paper import PaperTradingService, build_paper_service
+from app.services.simulation.repository import SimulationRepository
 
 
 @dataclass(slots=True)
@@ -34,17 +36,22 @@ class AppContainer:
     costs: CostService
     opportunities: OpportunityService
     alerts: AlertService
+    simulation_repository: SimulationRepository | None
+    #: Forward paper trading (Phase 06): simulated only, never an order.
+    paper: PaperTradingService
     #: Outbound client for the alert channel (separate from the market-data providers).
     alert_client: httpx.AsyncClient | None = None
 
     async def start(self) -> None:
         await self.alerts.start()
         await self.opportunities.start()
+        await self.paper.start()
         await self.ingestion.start()
 
     async def aclose(self) -> None:
         await self.ingestion.stop()
         await self.opportunities.stop()
+        await self.paper.stop()
         await self.alerts.stop()
         if self.alert_client is not None:
             await self.alert_client.aclose()
@@ -98,6 +105,8 @@ def build_container(
         ingestion=ingestion,
         opportunities=opportunities,
     )
+    simulation_repository = SimulationRepository(db) if db is not None else None
+    paper = build_paper_service(settings, ingestion, costs, simulation_repository)
     return AppContainer(
         settings=settings,
         db=db,
@@ -109,5 +118,7 @@ def build_container(
         costs=costs,
         opportunities=opportunities,
         alerts=alerts,
+        simulation_repository=simulation_repository,
+        paper=paper,
         alert_client=alert_client,
     )

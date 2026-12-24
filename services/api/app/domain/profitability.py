@@ -1006,6 +1006,27 @@ def recheck(
 
 
 # ----------------------------------------------------------------------------------------
+# Execution friction of simulated cycles (Phase 06, docs/decisions/0016)
+# ----------------------------------------------------------------------------------------
+
+
+def sending_charge(projection: NetProjection) -> Decimal:
+    """The charge for paying the seller: what a cycle loses when its order times out."""
+
+    with financial_context():
+        return projection.capital_required - projection.fiat_paid
+
+
+def net_after_friction(projection: NetProjection | None, friction: Iterable[Decimal]) -> Decimal:
+    """A simulated (PAPER) result: the projected net figure of a cycle that sold, or zero for
+    one that did not, less the execution costs the simulation assumes. Never REALIZED."""
+
+    with financial_context():
+        base = projection.net_profit if projection is not None else Decimal(0)
+        return base - sum(friction, Decimal(0))
+
+
+# ----------------------------------------------------------------------------------------
 # Sizing help and the cost simulator (neither yields a net figure)
 # ----------------------------------------------------------------------------------------
 

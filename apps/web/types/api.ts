@@ -770,3 +770,235 @@ export interface DeliveryView {
   decided_at: string;
   sent_at: string | null;
 }
+
+/* ---------- Phase 06: paper trading and backtests (simulated, always PAPER) ---------- */
+
+export type ResultMode = "PAPER";
+export type RunKind = "BACKTEST" | "PAPER";
+export type RunStatus = "RUNNING" | "COMPLETED" | "STOPPED" | "FAILED";
+export type RunListKind = "all" | RunKind;
+export type SimulatedOutcome =
+  | "COMPLETED"
+  | "MISSED"
+  | "CANCELLED"
+  | "TIMED_OUT"
+  | "STRANDED"
+  | "ABANDONED";
+export type MissReason =
+  | "DATA_GAP"
+  | "AD_GONE"
+  | "NO_LONGER_QUALIFIES"
+  | "CAPITAL"
+  | "PARTIAL_UNSELLABLE";
+export type FrictionCode =
+  | "TIMEOUT_SENDING_CHARGE"
+  | "TRANSFER_FAILURE"
+  | "COST_STRESS"
+  | "STRANDED_WRITE_DOWN";
+
+export interface Strategy {
+  key: string;
+  description: string;
+  asset: string;
+  fiat: string;
+  provider_id: string;
+  /** Empty: every rail. */
+  buy_rails: string[];
+  sell_rails: string[];
+  min_net_profit: string;
+  min_net_return_ratio: string;
+  min_counterparty_score: string;
+  capital_limit: string;
+  max_open_cycles: number;
+  max_trade_capital: string | null;
+  cooldown_seconds: number;
+}
+
+export interface ExecutionAssumptions {
+  detection_latency_seconds: number;
+  buy_completion_seconds: number;
+  cycle_minutes_when_unknown: number;
+  max_hold_seconds: number;
+  cancel_probability: string;
+  timeout_probability: string;
+  partial_fill_probability: string;
+  transfer_failure_probability: string;
+  refund_delay_seconds: number;
+  partial_fill_min_ratio: string;
+  transfer_failure_delay_seconds: number;
+  transfer_failure_cost: string;
+  cost_stress_ratio: string;
+}
+
+export interface StrategyView {
+  key: string;
+  version: number;
+  content_sha256: string;
+  created_at: string;
+  created_by: string;
+  strategy: Strategy;
+}
+
+export interface RunSummaryView {
+  id: string;
+  kind: RunKind;
+  status: RunStatus;
+  end_reason: string | null;
+  result_mode: ResultMode;
+  source_data_mode: DataMode;
+  strategy_key: string;
+  strategy_version: number;
+  strategy_sha256: string;
+  fiat: string;
+  seed: number;
+  window_start: string;
+  window_end: string | null;
+  started_at: string;
+  finished_at: string | null;
+  trades: number;
+  filled: number;
+  net_profit: string | null;
+  return_on_capital: string | null;
+  inputs_sha256: string | null;
+  results_sha256: string | null;
+}
+
+export interface CostBreakdownLine {
+  /** CHARGE, TAX, ROUNDING or ASSUMPTION (the gate's lines), or FRICTION (the assumptions'). */
+  kind: string;
+  code: string;
+  amount: string;
+}
+
+export interface SimulationMetrics {
+  result_mode: ResultMode;
+  window_start: string;
+  window_end: string;
+  capital_limit: string;
+  trades: number;
+  outcomes: Record<string, number>;
+  miss_reasons: Record<string, number>;
+  filled: number;
+  partial_fills: number;
+  transfer_failures: number;
+  profitable: number;
+  abandoned: number;
+  hit_rate: string | null;
+  gross_profit: string;
+  total_costs: string;
+  total_buffers: string;
+  total_friction: string;
+  net_profit: string;
+  return_on_capital: string;
+  average_net: string | null;
+  best_net: string | null;
+  worst_net: string | null;
+  max_drawdown: string;
+  max_drawdown_ratio: string;
+  capital_utilisation: string | null;
+  stranded_quantity: string;
+  cost_breakdown: CostBreakdownLine[];
+}
+
+export interface ScenarioResult {
+  name: string;
+  description: string;
+  assumptions_sha256: string;
+  filled: number;
+  net_profit: string;
+  hit_rate: string | null;
+  return_on_capital: string;
+  max_drawdown: string;
+  results_sha256: string;
+}
+
+export interface EquityPoint {
+  at: string;
+  cumulative_net: string;
+}
+
+export interface RunDetailView {
+  summary: RunSummaryView;
+  strategy: Strategy;
+  assumptions: ExecutionAssumptions;
+  assumptions_sha256: string;
+  stale_after_seconds: number;
+  snapshots: number;
+  ticks: number;
+  cost_fingerprints: string[];
+  /** Stored for finished runs; computed from the cycles so far for a running one. */
+  metrics: SimulationMetrics;
+  metrics_final: boolean;
+  sensitivity: ScenarioResult[] | null;
+  equity: EquityPoint[];
+  equity_truncated: boolean;
+  limitations: string[];
+}
+
+export interface FrictionLine {
+  code: FrictionCode;
+  amount: string;
+}
+
+export interface SimulatedCycle {
+  result_mode: ResultMode;
+  sequence: number;
+  opportunity_key: string;
+  outcome: SimulatedOutcome;
+  miss_reason: MissReason | null;
+  detected_at: string;
+  decided_at: string;
+  locked_at: string | null;
+  released_at: string | null;
+  capital_locked: string;
+  buy_rail: string;
+  sell_rail: string;
+  buy_advertisement_id: string;
+  sell_advertisement_id: string;
+  buy_price: string | null;
+  sell_price: string | null;
+  detected_quantity: string;
+  quantity: string | null;
+  partial_fill: boolean;
+  transfer_failed: boolean;
+  fiat_paid: string | null;
+  fiat_received: string | null;
+  capital_required: string | null;
+  projected_net: string | null;
+  lines: ProjectionLine[];
+  friction: FrictionLine[];
+  net_profit: string | null;
+  cost_profile_sha256: string | null;
+}
+
+export interface CycleListView {
+  result_mode: ResultMode;
+  run_id: string;
+  total: number;
+  cycles: SimulatedCycle[];
+}
+
+export interface PaperStatusView {
+  result_mode: ResultMode;
+  enabled: boolean;
+  active: boolean;
+  /** Why an enabled runner is not running, e.g. STRATEGY_NOT_FOUND. */
+  problem: string | null;
+  run_id: string | null;
+  strategy_key: string | null;
+  strategy_version: number | null;
+  started_at: string | null;
+  last_tick_at: string | null;
+  ticks: number;
+  detected: number;
+  open_cycles: number;
+  capital_locked: string;
+  capital_limit: string | null;
+  trades_total: number;
+  net_total: string;
+  pending_writes: number;
+  last_flush_failed: boolean;
+  dropped_trades: number;
+  assumptions: ExecutionAssumptions | null;
+  source_data_mode: DataMode;
+}

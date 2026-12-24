@@ -1,0 +1,18 @@
+# Execution assumptions (Phase 06, docs/decisions/0016). Every value is a guess until Phase 07
+# reconciliation measures real execution; each run records the set it used.
+# Use:  uv run python -m scripts.simulation backtest <key> --assumptions strategies/assumptions.toml
+
+[assumptions]
+detection_latency_seconds = 30      # from seeing a cycle to placing the buy order
+buy_completion_seconds = 600        # from the buy order to holding sellable USDT
+cycle_minutes_when_unknown = 60     # capital lock-up when the route's time is unknown
+max_hold_seconds = 3600             # how long a sale is retried before the USDT is written down
+cancel_probability = 0.05           # the seller cancels before payment
+timeout_probability = 0.02          # the payment window runs out: the sending charge is lost
+refund_delay_seconds = 1800
+partial_fill_probability = 0.10     # the buy ad has less than recorded
+partial_fill_min_ratio = 0.5
+transfer_failure_probability = 0.02 # moving the proceeds fails and is repeated
+transfer_failure_delay_seconds = 3600
+transfer_failure_cost = 0           # UNKNOWN: set the real charge of a failed transfer
+cost_stress_ratio = 0               # stress only: extra cost as a share of the capital

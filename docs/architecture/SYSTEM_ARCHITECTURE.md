@@ -173,6 +173,22 @@ OpportunityService ──changes (present())─▶ AlertService.on_opportunity_c
 * `GET /notifications/status` reports the rules in effect, the limits and the counters, and says only whether credentials are configured. `GET /notifications/deliveries?status=` lists decisions newest first (stored rows plus those waiting for the next flush; a read never forces a write).
 * Outbound only, to `api.telegram.org`. Nothing from Telegram reaches the system.
 
+## 6d. Paper trading and backtesting (Phase 06)
+
+```text
+stored snapshots ──(CLI: scripts.simulation backtest)──┐
+                                                       ▼
+IngestionService ──cycle──▶ PaperTradingService ──▶ Simulator (domain/simulation.py, pure)
+                                                       │ evaluator + profitability gate (Phase 03/03A)
+                                                       │ execution assumptions + seeded draws
+                                                       ▼
+                                strategies · simulation_runs · paper_trades (all PAPER)
+```
+
+* One pure engine for backtests and the forward run. A step uses only what was recorded by then. Every net figure comes from the gate, less the friction the assumptions state ([ADR 0016](../decisions/0016-simulation-execution-assumptions.md)).
+* Control is the operator CLI and configuration; the API stays GET-only (`/simulation/*`) ([ADR 0017](../decisions/0017-simulation-control-surface.md)). No simulation module imports a provider or an HTTP client (tested).
+* The paper runner writes on the ingestion flush schedule. A restart closes the previous run as `STOPPED` and starts a new one.
+
 ## 7. Frontend
 
 * App Router with `cacheComponents` enabled. Pages are static shells, and live system data is fetched client-side from the API (`lib/api/client.ts`) with timeouts and abort handling.
@@ -183,6 +199,7 @@ OpportunityService ──changes (present())─▶ AlertService.on_opportunity_c
 * `/settings/cost-profiles` shows every tariff with its brackets, source, status, history and the review commands, plus a cost simulator.
 * **Phase 04.** Markets adds filters and sorting on the ad tables (in the browser, on the current snapshot), merchant grades (`/merchants`, every 5 min) and history charts (`/markets/history/aggregate`, every 60 s, six ranges from 6 h to 90 d) with a stale marker and a data table. Opportunities adds an Active / Recent toggle and a detail drawer with a freshness countdown and links to the underlying snapshot (`/markets#slice-<method>`) and counterparty (`/merchants#<pseudonym>`). `/analytics` polls `/analytics/summary` every 5 min. Charts use Lightweight Charts behind `lib/charts/adapter.ts`, the only place a decimal string becomes a number ([ADR 0013](../decisions/0013-chart-library-lightweight-charts.md)).
 * **Phase 05.** `/alerts` polls `/notifications/status`, `/notifications/deliveries` and `/alerts?state=all` every 30 s: rules in effect, delivery counters, every decision with its reason, and provider alerts.
+* **Phase 06.** `/paper-trading` polls `/simulation/paper` and `/simulation/runs` every 60 s and loads the picked run (refreshed while it runs): metrics, equity curve, cost breakdown, assumptions, sensitivity, cycles and limitations, all labelled `PAPER`.
 * Planned sections render an explicit "Planned · Phase N" page with no data.
 
 ## 8. Runtime and deployment (current)
@@ -197,6 +214,7 @@ OpportunityService ──changes (present())─▶ AlertService.on_opportunity_c
 * Rate limiting and health caches are per process (in memory). Multiple replicas need a shared store.
 * The client IP behind a proxy or tunnel is the proxy's IP (`proxy_headers` disabled), so rate limiting is effectively global behind Cloudflare. Revisit with trusted-proxy configuration at deployment.
 * The sync DB engine runs in worker threads. Phase 02 ingestion writes about 6 snapshots (≈ 105 ad rows) per ≈ 78 s cycle in one transaction, far below what this design handles; revisit only on measured need (ADR 0005).
+* The paper runner is per process too: one strategy per API instance (ADR 0017).
 * Alert delivery is per process too: its queue, limits and dedup memory are not shared (ADR 0015).
 * Ingestion is single-instance and in-process (ADR 0007). Running several API processes with ingestion on would duplicate polling and writes, and each process would run its own opportunity engine, closing the other's open rows at start-up.
 * The engine evaluates every buy ad against every sell ad: with 3 rails and 20 ads per slice that is at most 3 × 3 × 20 × 20 = 3,600 pure-Decimal evaluations per cycle. Measured with all 3,600 profitable before costs: about 0.4 s blocked and 0.55 s with verified costs, once per cycle on the event loop (other requests wait that long).

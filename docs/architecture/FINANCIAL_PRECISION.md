@@ -112,3 +112,36 @@ Code: `app/domain/profitability.py` (the only place that computes net figures) a
 * Buffers are assumptions the operator chose. They are totalled separately from costs.
 * Worst-case time is both payment windows plus the minutes of every route step, and null when any step does not state its time.
 * All figures are **projected**: they assume both orders fill at the observed prices.
+
+## 10. Simulation metrics (Phase 06)
+
+Code: `app/domain/performance.py`. Design: [ADR 0016](../decisions/0016-simulation-execution-assumptions.md). Every figure describes a simulation labelled `PAPER`. It is not a realized result.
+
+Each cycle's net figure is the gate's projected net profit (§9) less execution friction from the assumptions:
+
+* a timed-out order loses the sending charge (`capital required − fiat paid`)
+* a transfer failure costs `transfer_failure_cost`
+* cost stress costs `cost_stress_ratio × capital required`, ↑ to `m`
+* a stranded asset is written down by its whole capital
+
+A cycle that paid nothing (missed, cancelled) nets 0. An abandoned cycle has no result and is left out of every sum.
+
+Inputs are already whole fiat minor units, so sums are exact. Only ratios and averages round, and they round **against the strategy**: profit measures down, loss measures up.
+
+| Metric | Formula | Rounding |
+|---|---|---|
+| Net P&L | Σ net over cycles with a result | exact |
+| Gross profit | Σ (projected net + gate lines) over completed cycles | exact |
+| Costs / buffers / friction | Σ `CHARGE`+`TAX`+`ROUNDING` lines / Σ `ASSUMPTION` lines (completed) / Σ friction (all) | exact |
+| Check | net = gross − costs − buffers − friction; otherwise an error, not a number | — |
+| Hit rate | profitable completed / completed | ↓ to 10 digits |
+| Return on capital | net P&L / capital limit | ↓ to 10 digits |
+| Average net | Σ net of completed / completed | ↓ to `m` |
+| Best / worst cycle | max / min net over completed, timed-out and stranded cycles | exact |
+| Max drawdown | largest fall of the cumulative net (by decision time, starting at 0) from an earlier peak | exact |
+| Drawdown ratio | max drawdown / capital limit | ↑ to 10 digits |
+| Capital utilisation | Σ (capital locked × overlap of its lock with the window) / (capital limit × window), in microseconds | half-even to 10 digits |
+
+* Sensitivity scenarios report the same metrics, each with the hash of its assumptions and results.
+* Draws are 9-digit decimals from SHA-512 (no floats, no global random state).
+* Partial-fill sizes are `min ratio + (1 − min ratio) × draw` of the planned quantity, ↓ to the venue scale.

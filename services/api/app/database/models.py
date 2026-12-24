@@ -553,3 +553,128 @@ class NotificationDelivery(Base):
         CheckConstraint("attempts >= 0", name="attempts"),
         Index("ix_notification_deliveries_decided_at", "decided_at"),
     )
+
+
+# ----------------------------------------------------------------------------------------
+# Phase 06: paper trading and backtesting. Everything here is simulated and labelled PAPER.
+# ----------------------------------------------------------------------------------------
+
+_TRADE_OUTCOMES = "'COMPLETED', 'MISSED', 'CANCELLED', 'TIMED_OUT', 'STRANDED', 'ABANDONED'"
+
+
+class StrategyRecord(Base):
+    """One immutable version of a strategy (append-only: a trigger rejects UPDATE and DELETE)."""
+
+    __tablename__ = "strategies"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    strategy_key: Mapped[str] = mapped_column(String(80))
+    version: Mapped[int] = mapped_column(Integer)
+    description: Mapped[str] = mapped_column(String(300))
+    content: Mapped[dict[str, object]] = mapped_column(JSONB)
+    content_sha256: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str] = mapped_column(String(100))
+
+    __table_args__ = (
+        CheckConstraint("version >= 1", name="version_positive"),
+        CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name="content_sha256"),
+        UniqueConstraint("strategy_key", "version", name="uq_strategies_key_version"),
+    )
+
+
+class SimulationRun(Base):
+    """A backtest or a paper-trading run: its inputs, seed, data window and results.
+
+    Retention: ``SIMULATION_RETENTION_DAYS`` (default 180) after it finished; its trades go with it.
+    """
+
+    __tablename__ = "simulation_runs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), unique=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    result_mode: Mapped[str] = mapped_column(String(8), server_default="PAPER")
+    status: Mapped[str] = mapped_column(String(16))
+    end_reason: Mapped[str | None] = mapped_column(String(32))
+    strategy_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("strategies.id", ondelete="RESTRICT")
+    )
+    provider_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("data_providers.id", ondelete="RESTRICT")
+    )
+    source_data_mode: Mapped[str] = mapped_column(String(8))
+    seed: Mapped[int] = mapped_column(BigInteger)
+    assumptions: Mapped[dict[str, object]] = mapped_column(JSONB)
+    assumptions_sha256: Mapped[str] = mapped_column(String(64))
+    stale_after_seconds: Mapped[int] = mapped_column(Integer)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    window_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    snapshots: Mapped[int] = mapped_column(Integer, server_default="0")
+    ticks: Mapped[int] = mapped_column(Integer, server_default="0")
+    inputs_sha256: Mapped[str | None] = mapped_column(String(64))
+    results_sha256: Mapped[str | None] = mapped_column(String(64))
+    cost_fingerprints: Mapped[list[str]] = mapped_column(JSONB)
+    trades: Mapped[int] = mapped_column(Integer, server_default="0")
+    filled: Mapped[int] = mapped_column(Integer, server_default="0")
+    net_profit: Mapped[Decimal | None] = mapped_column(FiatAmount)
+    return_on_capital: Mapped[Decimal | None] = mapped_column(RatioValue)
+    metrics: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    sensitivity: Mapped[list[dict[str, object]] | None] = mapped_column(JSONB)
+    created_by: Mapped[str] = mapped_column(String(100))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('BACKTEST', 'PAPER')", name="kind"),
+        CheckConstraint("result_mode = 'PAPER'", name="result_mode"),
+        CheckConstraint("status IN ('RUNNING', 'COMPLETED', 'STOPPED', 'FAILED')", name="status"),
+        CheckConstraint("(status = 'RUNNING') = (finished_at IS NULL)", name="finished"),
+        CheckConstraint("source_data_mode IN ('LIVE', 'MOCK')", name="source_data_mode"),
+        CheckConstraint("window_end IS NULL OR window_end >= window_start", name="window_order"),
+        CheckConstraint("assumptions_sha256 ~ '^[0-9a-f]{64}$'", name="assumptions_sha256"),
+        CheckConstraint(
+            "trades >= 0 AND filled >= 0 AND filled <= trades AND snapshots >= 0 AND ticks >= 0",
+            name="counts",
+        ),
+        Index("ix_simulation_runs_kind_started", "kind", "started_at"),
+    )
+
+
+class PaperTrade(Base):
+    """One simulated cycle of a run. Never a real trade; never mixed with real books (Phase 07)."""
+
+    __tablename__ = "paper_trades"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    run_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("simulation_runs.id", ondelete="CASCADE")
+    )
+    sequence: Mapped[int] = mapped_column(Integer)
+    result_mode: Mapped[str] = mapped_column(String(8), server_default="PAPER")
+    opportunity_key: Mapped[str] = mapped_column(String(300))
+    outcome: Mapped[str] = mapped_column(String(16))
+    miss_reason: Mapped[str | None] = mapped_column(String(32))
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    buy_payment_method_id: Mapped[str] = mapped_column(String(64))
+    sell_payment_method_id: Mapped[str] = mapped_column(String(64))
+    buy_price: Mapped[Decimal | None] = mapped_column(ExchangeRateValue)
+    sell_price: Mapped[Decimal | None] = mapped_column(ExchangeRateValue)
+    quantity: Mapped[Decimal | None] = mapped_column(CryptoAmount)
+    fiat_paid: Mapped[Decimal | None] = mapped_column(FiatAmount)
+    capital_required: Mapped[Decimal | None] = mapped_column(FiatAmount)
+    net_profit: Mapped[Decimal | None] = mapped_column(FiatAmount)
+    details: Mapped[dict[str, object]] = mapped_column(JSONB)
+
+    __table_args__ = (
+        CheckConstraint("result_mode = 'PAPER'", name="result_mode"),
+        CheckConstraint(f"outcome IN ({_TRADE_OUTCOMES})", name="outcome"),
+        CheckConstraint("(outcome = 'ABANDONED') = (net_profit IS NULL)", name="net_known"),
+        CheckConstraint("(outcome = 'MISSED') = (miss_reason IS NOT NULL)", name="miss_reason"),
+        CheckConstraint("sequence >= 1", name="sequence_positive"),
+        CheckConstraint("decided_at >= detected_at", name="decided_order"),
+        UniqueConstraint("run_id", "sequence", name="uq_paper_trades_run_sequence"),
+        Index("ix_paper_trades_run_decided", "run_id", "decided_at"),
+    )
