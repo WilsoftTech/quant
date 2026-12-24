@@ -4,7 +4,7 @@ import { BarChart3, Info } from "lucide-react";
 import { useCallback, useId, useMemo, useState } from "react";
 
 import { CHART_COLORS, TimeSeriesChart, type ChartSeries } from "@/components/charts/time-series-chart";
-import { Badge, DataModeBadge } from "@/components/ui/badge";
+import { Badge, DataModeBadge, FreshnessBadge } from "@/components/ui/badge";
 import { Panel, Stat } from "@/components/ui/panel";
 import { scrollRegion } from "@/components/ui/scroll-region";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
@@ -42,6 +42,7 @@ export function AnalyticsView({ client = apiClient }: { client?: ApiClient }) {
         <BarChart3 aria-hidden className="size-6 text-accent" />
         <h1 className="font-display text-2xl font-semibold tracking-tight">Analytics</h1>
         {data && <DataModeBadge mode={data.data_mode} />}
+        {data && <FreshnessBadge state={data.freshness.state} />}
         <div role="group" aria-label="Window" className="ml-auto flex gap-1">
           {WINDOWS.map((option) => (
             <button
@@ -78,6 +79,13 @@ export function AnalyticsView({ client = apiClient }: { client?: ApiClient }) {
         </p>
       )}
 
+      {data?.freshness.state === "STALE" && (
+        <p role="note" className="rounded-lg border border-warning/40 bg-warning-muted px-4 py-3 text-sm text-warning">
+          No successful observation since {formatDateTime(data.freshness.observed_at ?? null)}: ingestion has
+          stopped or is failing, so recent prices are missing from these statistics.
+        </p>
+      )}
+
       {!data && summary.status !== "error" && <LoadingState rows={6} label="Loading analytics" />}
       {summary.status === "error" && !data && (
         <ErrorState error={summary.error} onRetry={() => void summary.refresh()} />
@@ -92,7 +100,8 @@ export function AnalyticsView({ client = apiClient }: { client?: ApiClient }) {
       {data && data.rails.length > 0 && <AnalyticsBody summary={data} />}
 
       <p className="text-right text-[11px] text-fg-subtle">
-        Generated {formatDateTime(data?.generated_at ?? null)} · days and hours in {data?.timezone ?? "EAT"}
+        Latest observation {formatDateTime(data?.freshness.observed_at ?? null)} · generated{" "}
+        {formatDateTime(data?.generated_at ?? null)} · days and hours in {data?.timezone ?? "EAT"}
         {summary.status === "error" && data && (
           <span className="text-warning"> · refresh failed, showing previous result</span>
         )}
@@ -189,10 +198,11 @@ function PairDetail({ pair, market }: { pair: PairStats; market: TradingPair }) 
   const series = useMemo<ChartSeries[]>(() => {
     // Days are local dates: plot each at local noon (EAT, UTC+3) so it sits inside its day.
     const at = (d: { day: string }) => `${d.day}T12:00:00+03:00`;
+    const daily = { stepSeconds: 86_400, line: true }; // a day with no data is a gap
     return [
-      { id: "max", label: "Daily max", kind: "line", color: CHART_COLORS.positive, dashed: true, points: seriesPoints(pair.daily, at, (d) => d.spread_max) },
-      { id: "avg", label: "Daily average", kind: "line", color: CHART_COLORS.accent, points: seriesPoints(pair.daily, at, (d) => d.spread_avg) },
-      { id: "min", label: "Daily min", kind: "line", color: CHART_COLORS.negative, dashed: true, points: seriesPoints(pair.daily, at, (d) => d.spread_min) },
+      { id: "max", label: "Daily max", kind: "line", color: CHART_COLORS.positive, dashed: true, points: seriesPoints(pair.daily, at, (d) => d.spread_max, daily) },
+      { id: "avg", label: "Daily average", kind: "line", color: CHART_COLORS.accent, points: seriesPoints(pair.daily, at, (d) => d.spread_avg, daily) },
+      { id: "min", label: "Daily min", kind: "line", color: CHART_COLORS.negative, dashed: true, points: seriesPoints(pair.daily, at, (d) => d.spread_min, daily) },
     ];
   }, [pair.daily]);
 

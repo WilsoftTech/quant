@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
 import { MarketsView } from "@/features/markets/markets-view";
 import { createApiClient } from "@/lib/api/client";
+import { HIDDEN_SEGMENT } from "@/lib/charts/adapter";
 
 import {
   advertisement,
@@ -185,14 +186,17 @@ describe("Markets: history charts", () => {
       [aggregateQuery()]: { body: aggregateHistory() },
     });
     expect(await screen.findByRole("figure", { name: /Average best buy and sell price, MTN Mobile Money/ })).toBeInTheDocument();
-    expect(charts).toHaveLength(3);
+    // Charts are created after the library's async import, which can land after the figure renders.
+    await waitFor(() => expect(charts).toHaveLength(3));
     expect(charts.every((c) => (c.options.layout as { attributionLogo: boolean }).attributionLogo)).toBe(true);
     const [prices, spread, liquidity] = charts;
     const sell = prices.series.find((s) => s.options.lineStyle === 2);
     expect(sell?.data).toHaveLength(3);
     expect(sell?.data[1]).not.toHaveProperty("value"); // the missing sell price is a gap
+    // ...and no line bridges it: the segment leaving 10:00 is hidden.
+    expect((sell?.data[0] as { color?: string }).color).toBe(HIDDEN_SEGMENT);
     expect(spread.series[0].kind).toBe("Histogram");
-    expect(spread.series[0].data.map((p) => (p as { color?: string }).color)).toEqual(["#22c55e", undefined, "#f05656"]);
+    expect(spread.series[0].data.map((p) => (p as { color?: string }).color)).toEqual(["#22c55e", undefined, "#f46c6c"]);
     expect(liquidity.series).toHaveLength(2);
     expect(screen.getByText(/gross spread/)).toHaveTextContent("-10.00 UGX");
     expect(screen.getByRole("link", { name: /TradingView Lightweight Charts/ })).toHaveAttribute("href", "https://www.tradingview.com/");
@@ -233,6 +237,67 @@ describe("Markets: history charts", () => {
     expect(await screen.findByText(/Stale: polling has not stored data recently/)).toBeInTheDocument();
   });
 
+  it("keeps omitted intervals on the time axis", async () => {
+    renderMarkets({
+      "/ingestion/status": { body: ingestionStatus() },
+      "/markets/snapshots/latest": { body: latestSnapshots() },
+      [aggregateQuery()]: {
+        body: aggregateHistory({
+          buckets: [
+            spreadBucket("2026-12-20T10:00:00Z", "4313", "4342", "29"),
+            spreadBucket("2026-12-20T10:15:00Z", "4313", "4342", "29"), // 10:05 and 10:10 not stored
+          ],
+        }),
+      },
+    });
+    await screen.findByRole("figure", { name: /Average best buy and sell price/ });
+    const [prices, spread] = charts;
+    expect(prices.series[0].data).toHaveLength(4);
+    expect(spread.series[0].data).toHaveLength(4);
+  });
+
+  it("shows the last spread with its own time when the newest bucket has none", async () => {
+    renderMarkets({
+      "/ingestion/status": { body: ingestionStatus() },
+      "/markets/snapshots/latest": { body: latestSnapshots() },
+      [aggregateQuery()]: {
+        body: aggregateHistory({
+          buckets: [
+            spreadBucket("2026-12-20T10:00:00Z", "4313", "4342", "29"),
+            spreadBucket("2026-12-20T10:05:00Z", "4320", null, null),
+          ],
+        }),
+      },
+    });
+    const line = await screen.findByText(/last gross spread/);
+    expect(line).toHaveTextContent("29.00 UGX");
+    expect(line).toHaveTextContent(/at 20 Dec 2026, 13:00/); // 10:00 UTC in EAT
+  });
+
+  it("turns retained history stale as time passes, without a new response", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date("2026-12-20T10:12:00Z")); // newest bucket 10:10: fresh
+      renderMarkets({
+        "/ingestion/status": { body: ingestionStatus() },
+        "/markets/snapshots/latest": { body: latestSnapshots() },
+        [aggregateQuery()]: { body: aggregateHistory() },
+      });
+      await screen.findByRole("figure", { name: /Average best buy and sell price/ });
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(screen.queryByText(/Stale: polling/)).not.toBeInTheDocument();
+      await act(async () => {
+        vi.setSystemTime(new Date("2026-12-20T10:40:00Z"));
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(screen.getByText(/Stale: polling has not stored data recently/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("explains a missing database instead of drawing empty charts", async () => {
     renderMarkets({
       "/ingestion/status": { body: ingestionStatus() },
@@ -244,5 +309,29 @@ describe("Markets: history charts", () => {
     });
     expect(await screen.findByText(/Snapshot storage is not configured/)).toBeInTheDocument();
     expect(charts).toHaveLength(0);
+  });
+});
+
+describe("Markets: links to a slice", () => {
+  it("scrolls to the linked slice once it has rendered, and only once", async () => {
+    const original = Element.prototype.scrollIntoView;
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll; // jsdom has no layout
+    window.history.replaceState(null, "", "/markets#slice-MTNMobileMoney");
+    try {
+      const view = renderMarkets({
+        "/ingestion/status": { body: ingestionStatus() },
+        "/markets/snapshots/latest": {
+          body: latestSnapshots(snapshot("USER_BUYS_ASSET"), snapshot("USER_SELLS_ASSET")),
+        },
+      });
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+      expect(scroll.mock.contexts[0]).toHaveAttribute("id", "slice-MTNMobileMoney");
+      view.rerender(<MarketsView client={createApiClient("http://localhost:8000/api/v1", stubFetch({}))} />);
+      expect(scroll).toHaveBeenCalledTimes(1);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+      window.history.replaceState(null, "", "/");
+    }
   });
 });

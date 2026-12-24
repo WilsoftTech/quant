@@ -27,6 +27,34 @@ describe("Opportunities board", () => {
     expect(screen.getByText(/never places orders/)).toBeInTheDocument();
   });
 
+  it("keeps stored history available while the engine is idle", async () => {
+    renderBoard({
+      "/opportunities/engine": { body: opportunityEngine({ enabled: false }) },
+      "/opportunities?state=active": { body: opportunities() },
+      "/opportunities?state=all": { body: opportunities(opportunity({ state: "EXPIRED" })) },
+    });
+    expect(await screen.findByText(/Nothing is active while the engine is idle/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Recent (stored)" }));
+    expect(await screen.findByRole("region", { name: "Recent opportunities" })).toBeInTheDocument();
+  });
+
+  it("shows an error with a retry when the selected view fails, never the other view", async () => {
+    renderBoard({
+      "/opportunities/engine": { body: opportunityEngine() },
+      "/opportunities?state=active": { body: opportunities(opportunity()) },
+      "/opportunities?state=all": {
+        status: 503,
+        body: { error: { code: "SERVICE_UNAVAILABLE", message: "Opportunity storage is unavailable.", request_id: "r" } },
+      },
+    });
+    expect(await screen.findByRole("region", { name: "Active opportunities" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Recent (stored)" }));
+    expect(await screen.findByText(/Opportunity storage is unavailable/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Retry/ })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Active opportunities" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/showing previous result/)).not.toBeInTheDocument();
+  });
+
   it("shows the normal empty state when nothing qualifies", async () => {
     renderBoard({
       "/opportunities/engine": { body: opportunityEngine({ active_opportunities: 0 }) },

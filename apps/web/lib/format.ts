@@ -89,13 +89,16 @@ export function formatDecimal(
   return `${isZero ? "" : sign}${grouped}${frac ? `.${frac}` : ""}`;
 }
 
-/** A ratio string in [0, 1] ("0.978") as a percentage ("97.8 %"), using string math only. */
+/**
+ * A ratio string as a percentage, using string math only: "0.978" → "97.8 %", and signed
+ * ratios keep their sign ("-0.0022988506" → "-0.23 %"). A value that rounds to zero has no sign.
+ */
 export function formatRatioAsPercent(value: string | null | undefined, fractionDigits = 1): string {
   if (value === null || value === undefined) return "—";
   const match = DECIMAL.exec(plainDecimal(value));
-  if (!match || match[1]) return value;
+  if (!match) return value;
   const frac = (match[3] ?? "").padEnd(2, "0");
-  const shifted = `${match[2]}${frac.slice(0, 2)}${frac.length > 2 ? `.${frac.slice(2)}` : ""}`;
+  const shifted = `${match[1] ?? ""}${match[2]}${frac.slice(0, 2)}${frac.length > 2 ? `.${frac.slice(2)}` : ""}`;
   const percent = formatDecimal(shifted, {
     minFractionDigits: fractionDigits,
     maxFractionDigits: fractionDigits,

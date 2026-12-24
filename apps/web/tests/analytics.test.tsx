@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { AnalyticsView } from "@/features/analytics/analytics-view";
@@ -37,6 +37,18 @@ describe("Analytics", () => {
     expect(within(uptime).getAllByRole("row")).toHaveLength(1 + 2);
   });
 
+  it("shows how old the data is, apart from when the report was generated", async () => {
+    renderAnalytics({
+      "/analytics/summary?days=7": {
+        body: analyticsSummary({
+          freshness: { state: "STALE", observed_at: "2026-12-18T07:00:00Z", max_age_seconds: 234 },
+        }),
+      },
+    });
+    expect(await screen.findByText(/No successful observation since 18 Dec 2026, 10:00/)).toBeInTheDocument();
+    expect(screen.getByText(/Latest observation 18 Dec 2026, 10:00/)).toHaveTextContent(/generated 20 Dec 2026/);
+  });
+
   it("changes the window on request", async () => {
     renderAnalytics({
       "/analytics/summary?days=7": { body: analyticsSummary() },
@@ -61,5 +73,31 @@ describe("Analytics", () => {
       },
     });
     expect(await screen.findByText(/Snapshot storage is not configured/)).toBeInTheDocument();
+  });
+
+  it("does not show an error from another window while the selected one loads", async () => {
+    let release: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const stub = stubFetch({
+      "/analytics/summary?days=7": {
+        status: 503,
+        body: { error: { code: "SERVICE_UNAVAILABLE", message: "Snapshot storage is unavailable.", request_id: "r" } },
+      },
+      "/analytics/summary?days=30": { body: analyticsSummary({ days: 30 }) },
+    });
+    const client = createApiClient("http://localhost:8000/api/v1", (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("days=30")) await pending;
+      return stub(input, init);
+    }) as typeof fetch);
+    render(<AnalyticsView client={client} />);
+    expect(await screen.findByText(/Snapshot storage is unavailable/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "30 d" }));
+    expect(screen.queryByText(/Snapshot storage is unavailable/)).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading analytics");
+    release?.();
+    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
   });
 });

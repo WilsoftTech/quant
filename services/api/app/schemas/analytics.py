@@ -16,7 +16,7 @@ from app.domain.market_analytics import (
     RailStats,
     SpreadBucket,
 )
-from app.domain.provider import DataMode
+from app.domain.provider import DataFreshness, DataMode
 
 
 class _Schema(BaseModel):
@@ -42,7 +42,13 @@ class AnalyticsSummary(_Schema):
     data_mode: DataMode
     days: int
     timezone: str = Field(description="Days and hours of the day are in this time zone.")
-    generated_at: AwareDatetime
+    generated_at: AwareDatetime = Field(description="When this report was computed.")
+    freshness: DataFreshness = Field(
+        description=(
+            "Age of the data behind the report: the newest successful observation. "
+            "UNAVAILABLE when nothing was stored; STALE when ingestion stopped."
+        )
+    )
     rails: list[RailStats]
     pairs: list[PairStats]
     uptime: list[DailyUptime]

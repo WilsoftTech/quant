@@ -1,7 +1,7 @@
 "use client";
 
 import { Activity, AlertTriangle, FlaskConical, PauseCircle } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Badge, DataModeBadge, FreshnessBadge, type Tone } from "@/components/ui/badge";
 import { Panel, Stat } from "@/components/ui/panel";
@@ -70,6 +70,22 @@ export function MarketsView({ client = apiClient }: { client?: ApiClient }) {
   const markets = useApiResource(marketsLoader, { intervalMs: MARKETS_REFRESH_MS });
   // Optional: without storage there are no scores, and the tables say so.
   const merchants = useApiResource(merchantsLoader, { intervalMs: MERCHANTS_REFRESH_MS });
+  // `/markets#slice-<method>` (from opportunity details): the target only exists once the feed has
+  // loaded, and the router gives up on a missing hash target. Scroll to it once, when it appears,
+  // and never again on later polls.
+  const hashHandled = useRef(false);
+  useEffect(() => {
+    if (hashHandled.current || !feed.data) return;
+    const hash = window.location.hash;
+    if (!hash.startsWith(`#${sliceAnchor("")}`)) {
+      hashHandled.current = true;
+      return;
+    }
+    const target = document.getElementById(decodeURIComponent(hash.slice(1)));
+    if (!target) return; // not rendered yet (filtered, or the method has no slice): try next load
+    hashHandled.current = true;
+    target.scrollIntoView({ block: "start" });
+  }, [feed.data]);
   const scores = useMemo(
     () => new Map((merchants.data ?? []).map((m) => [m.advertiser_key, m.score] as const)),
     [merchants.data],

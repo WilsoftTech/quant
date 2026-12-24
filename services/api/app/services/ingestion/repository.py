@@ -222,6 +222,7 @@ class IngestionRepository:
                 start,
                 func.count().label("samples"),
                 func.count().filter(~ok).label("failed"),
+                func.count(MarketSnapshot.best_price).label("priced"),  # non-null prices only
                 func.min(MarketSnapshot.best_price).label("best_min"),
                 func.max(MarketSnapshot.best_price).label("best_max"),
                 func.avg(MarketSnapshot.best_price).label("best_avg"),
@@ -246,6 +247,7 @@ class IngestionRepository:
                 start=row.start,
                 samples=row.samples,
                 failed=row.failed,
+                priced=row.priced,
                 best_min=row.best_min,
                 best_max=row.best_max,
                 best_avg=average(row.best_avg),
@@ -253,6 +255,24 @@ class IngestionRepository:
             )
             for row in rows
         ]
+
+    def latest_observation(
+        self, *, provider_id: str, pair: TradingPair, payment_method_ids: Sequence[str]
+    ) -> datetime | None:
+        """When the newest successful snapshot of these series was observed, if any."""
+
+        if not payment_method_ids:
+            return None
+        statement = select(func.max(MarketSnapshot.observed_at)).where(
+            MarketSnapshot.provider_id == provider_id,
+            MarketSnapshot.asset_code == pair.asset,
+            MarketSnapshot.fiat_code == pair.fiat,
+            MarketSnapshot.payment_method_id.in_(list(payment_method_ids)),
+            MarketSnapshot.status == SnapshotStatus.OK.value,
+        )
+        with self._db.transaction() as session:
+            latest: datetime | None = session.execute(statement).scalar_one()
+        return latest
 
     def alerts_opened_since(self, provider_id: str, since: datetime) -> list[datetime]:
         statement = select(ProviderAlert.opened_at).where(

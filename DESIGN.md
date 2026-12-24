@@ -15,12 +15,12 @@ The source of truth for token values is `apps/web/app/globals.css` (`@theme`). T
 | `border` | `#243244` | Default 1px dividers and panel borders |
 | `border-strong` | `#33455C` | Emphasised borders, focused containers |
 | `accent` | `#00D4A0` | Brand, primary action, active navigation, focus ring |
-| `info` | `#4A8CF7` | Informational, links, neutral highlights |
+| `info` | `#6AA0F9` | Informational, links, neutral highlights |
 | `fg` | `#F1F5F9` | Primary text and figures |
 | `fg-muted` | `#94A3B8` | Secondary text, labels |
 | `fg-subtle` | `#8090A5` | Tertiary text, metadata, table headers |
 | `positive` | `#22C55E` | Healthy, profitable, gains |
-| `negative` | `#F05656` | Failed, loss, errors |
+| `negative` | `#F46C6C` | Failed, loss, errors |
 | `warning` | `#F59E0B` | Degraded, stale, simulation, caution |
 | `*-muted` | 12% alpha of the base | Badge and banner backgrounds |
 
@@ -29,7 +29,7 @@ The source of truth for token values is `apps/web/app/globals.css` (`@theme`). T
 * **Simulation data is always amber** and labelled "Simulation data". Live data is labelled "Live data". Never style mock data as live.
 * Use green/red only for financial direction or health, not for decoration.
 * The interface is dark-only (`color-scheme: dark`). There is no light theme in Phase 01.
-* Every text token passes WCAG AA (4.5:1) on `bg`, `bg-elevated`, `surface` and `surface-hover`, and the tone tokens also pass on their own `*-muted` badge backgrounds. Phase 04 raised `fg-subtle` (was `#64748B`, 3.9:1), `info` (was `#3B82F6`) and `negative` (was `#EF4444`) after a real-browser axe audit. Check a new token or pairing with axe before using it for text.
+* Every text token passes WCAG AA (4.5:1) on `bg`, `bg-elevated`, `surface` and `surface-hover`. The tone tokens also pass on their own `*-muted` badge background composited over each of those four (worst case: `negative` on `surface-hover`, 4.55:1). Phase 04 raised `fg-subtle` (was `#64748B`, 3.9:1), `info` (was `#3B82F6`) and `negative` (was `#EF4444`) after a real-browser axe audit. Check a new token or pairing with axe before using it for text.
 * Charts read colours from `CHART_COLORS` in `components/charts/time-series-chart.tsx` (a canvas cannot read CSS variables). Keep it in step with `globals.css`.
 
 ## 2. Typography
@@ -58,7 +58,7 @@ Tailwind defaults: `sm` 640px · `md` 768px · `lg` 1024px · `xl` 1280px.
 * Layout variables: `--sidebar-width`, `--sidebar-width-collapsed`, `--topbar-height` (3.5rem).
 * Content uses a responsive grid of panels. Dense tables scroll horizontally inside their panel and never overflow the page. `Panel` carries `min-w-0` so a wide table cannot stretch a grid column; give any other grid child that holds a table `min-w-0` too.
 * A wrapper that scrolls must be reachable by keyboard: spread `scrollRegion(label)` (`components/ui/scroll-region.ts`) onto it. That makes it a named, focusable region with the standard focus ring. Do not add it to a wrapper that never scrolls; a useless tab stop is worse than none.
-* Verified at 390 px: no page scrolls sideways.
+* Verified at 390 px on the audited pages (Overview, Markets, Opportunities, Merchants, Analytics, Settings): none scrolls sideways. `/settings/cost-profiles` has not been checked on a phone.
 * Radii: `sm` 4px (badges, focus ring) · `md` 6px (controls) · `lg` 10px (panels).
 
 ## 4. Component conventions
@@ -94,5 +94,5 @@ Tailwind defaults: `sm` 640px · `md` 768px · `lg` 1024px · `xl` 1280px.
 * Status regions use `aria-live="polite"`. Icons are `aria-hidden` and paired with text.
 * Touch targets are at least 36px (`size-9`) in the shell.
 * Charts are named figures with a data table alongside. Wide tables scroll inside focusable, named regions (`scrollRegion`).
-* **Audited in Phase 04.** axe-core runs in the unit tests (structure; jsdom cannot judge contrast or scrolling) and in headless Chrome with every rule on, at 1440 px and 390 px. Result: zero violations on every page. The same pass checked full keyboard order, drawer focus trap and restore, and reduced motion. See the [Phase 04 report](docs/phases/PHASE_04_IMPLEMENTATION_REPORT.md).
+* **Audited in Phase 04.** axe-core runs in the unit tests (structure; jsdom cannot judge contrast or scrolling) and in headless Chrome with every rule on, at 1440 px and 390 px. Result: zero violations on every audited page (Overview, Markets, Opportunities and its drawer, Merchants, Analytics, Settings). `/settings/cost-profiles` was not part of the browser audit. The same pass checked full keyboard order, drawer focus trap and restore, and reduced motion. See the [Phase 04 report](docs/phases/PHASE_04_IMPLEMENTATION_REPORT.md).
 * **Not yet done:** a pass with a real screen reader (NVDA or VoiceOver). The accessible names, roles and live regions it would rely on are tested; how they sound is not.

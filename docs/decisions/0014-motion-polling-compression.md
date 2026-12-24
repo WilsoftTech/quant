@@ -17,7 +17,17 @@ The roadmap listed GSAP or Framer Motion for animation and allowed a push channe
 
 ## Consequences
 * One fewer dependency. Animation code stays small and auditable.
-* Each open tab issues about 6 requests a minute on Markets. With no authentication, the API stays private (ADR 0006) and per-process rate limiting covers it.
+* An open Markets tab sends about 14 requests a minute in steady state, not counting the first load or refetches after a range or rail change:
+
+  | Source | Requests | Interval | Per minute |
+  |---|---|---|---|
+  | Feed (`ingestionStatus`, `latestSnapshots`) | 2 | 15 s | 8 |
+  | Shell status (`systemInfo`, `providerHealth`), on every page | 2 | 30 s | 4 |
+  | Supported markets | 1 | 60 s | 1 |
+  | Aggregate history | 1 | 60 s | 1 |
+  | Merchant grades | 1 | 5 min | 0.2 |
+
+  Without authentication the API stays private (ADR 0006), and per-process rate limiting covers this load.
 * History endpoints hit the database at most once a minute per open Markets tab.
 
 ## Revisit when

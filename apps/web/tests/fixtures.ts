@@ -546,6 +546,7 @@ export function seriesBucket(
     start,
     samples: 5,
     failed: best === null ? 5 : 0,
+    priced: best === null ? 0 : 5,
     best_min: best,
     best_max: best,
     best_avg: best,
@@ -598,6 +599,7 @@ export function analyticsSummary(overrides: Partial<AnalyticsSummary> = {}): Api
     days: 7,
     timezone: "Africa/Kampala",
     generated_at: "2026-12-20T10:11:03Z",
+    freshness: { state: "LIVE", observed_at: "2026-12-20T10:10:30Z", max_age_seconds: 234 },
     rails: [
       {
         payment_method_id: "MTNMobileMoney",

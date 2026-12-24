@@ -151,7 +151,8 @@ market_snapshots (NUMERIC summaries, 90 d)
 
 * `GET /markets/history/aggregate?buy_method&sell_method&bucket=5m|1h|1d&hours` returns both sides and the gross spread per bucket. Each bucket size has a maximum window, checked before storage is touched (422): 5m up to 72 h, 1h up to 30 days, 1d up to 90 days. That caps a response at 864 buckets per side.
 * `GET /analytics/summary?days=1..30` builds every statistic from hourly buckets, plus provider alerts opened in the window.
-* Buckets are aligned to midnight in `APP_TIMEZONE` (EAT), so daily and hourly statistics match the clock people read. Averages are weighted by successful samples and rounded to 8 places (ROUND_HALF_EVEN); ratios to 10.
+* Buckets are aligned to midnight in `APP_TIMEZONE` (EAT), so daily and hourly statistics match the clock people read. Price averages are weighted by observations that had a price (`priced`); an empty book is a successful observation without one. Liquidity averages are weighted by every successful observation (an empty book counts as zero). Averages are rounded to 8 places (ROUND_HALF_EVEN), ratios to 10.
+* `/analytics/summary` carries `freshness`, the age of its newest successful observation, separately from `generated_at`: a report computed now from data that stopped arriving yesterday is marked `STALE`.
 * Spreads are **gross** (before any fee, tax or settlement charge) and never interpolated across a gap. They are context, not a profit figure. Net figures come only from the opportunity engine and its gate (ADR 0012).
 * Large responses are gzip-compressed (ADR 0014).
 * Measured on 76,032 synthetic rows (local Postgres, median of 3, uncompressed): the 5m/72 h cross-rail aggregate takes 327 ms and is 528 KB (45 KB gzip); 1h/30 d 158 ms; 1d/90 d 71 ms; analytics 7 d 124 ms; 30 d 410 ms.

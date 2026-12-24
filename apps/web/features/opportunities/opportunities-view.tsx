@@ -114,7 +114,7 @@ export function OpportunitiesView({ client = apiClient }: { client?: ApiClient }
         </div>
       )}
 
-      {board.status === "loading" && <LoadingState rows={4} />}
+      {board.status === "loading" && !board.data && <LoadingState rows={4} />}
       {board.status === "error" && !board.data && (
         <ErrorState error={board.error} onRetry={() => void board.refresh()} />
       )}
@@ -130,7 +130,8 @@ export function OpportunitiesView({ client = apiClient }: { client?: ApiClient }
         </div>
       )}
 
-      {board.data && engine?.enabled && (
+      {/* Stored history does not need the engine: Recent stays available while it is idle. */}
+      {board.data && (
         <div className="space-y-3">
           <div role="group" aria-label="Which opportunities" className="flex gap-1">
             {(["active", "all"] as const).map((option) => (
@@ -149,15 +150,25 @@ export function OpportunitiesView({ client = apiClient }: { client?: ApiClient }
               </button>
             ))}
           </div>
-          {board.data.view === view && (
-            <OpportunityList opportunities={board.data.opportunities} recent={view === "all"} />
+          {board.data.view === view ? (
+            view === "active" && !engine?.enabled ? (
+              <p className="text-sm text-fg-muted">
+                Nothing is active while the engine is idle. Recent (stored) shows what was recorded.
+              </p>
+            ) : (
+              <OpportunityList opportunities={board.data.opportunities} recent={view === "all"} />
+            )
+          ) : board.status === "error" ? (
+            <ErrorState error={board.error} onRetry={() => void board.refresh()} />
+          ) : (
+            <LoadingState rows={3} label={view === "all" ? "Loading recent opportunities" : "Loading active opportunities"} />
           )}
         </div>
       )}
 
       <p className="text-right text-[11px] text-fg-subtle">
         Last updated {formatDateTime(board.updatedAt ?? null)}
-        {board.status === "error" && board.data && (
+        {board.status === "error" && board.data?.view === view && (
           <span className="text-warning"> · refresh failed, showing previous result</span>
         )}
       </p>

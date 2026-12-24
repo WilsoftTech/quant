@@ -608,6 +608,8 @@ export interface SeriesBucket {
   /** Successful and failed polling attempts in the bucket. */
   samples: number;
   failed: number;
+  /** Successful attempts that found a price (an empty book succeeds without one). */
+  priced: number;
   best_min: string | null;
   best_max: string | null;
   best_avg: string | null;
@@ -685,7 +687,10 @@ export interface AnalyticsSummary {
   data_mode: DataMode;
   days: number;
   timezone: string;
+  /** When the report was computed. */
   generated_at: string;
+  /** Age of the data behind it: the newest successful observation. */
+  freshness: DataFreshness;
   rails: RailStats[];
   pairs: PairStats[];
   uptime: DailyUptime[];

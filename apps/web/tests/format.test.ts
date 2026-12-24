@@ -52,4 +52,13 @@ describe("formatRatioAsPercent", () => {
   it("handles missing values", () => {
     expect(formatRatioAsPercent(null)).toBe("—");
   });
+
+  it.each([
+    ["-0.0022988506", "-0.23 %"], // buy 4350, sell 4340: a negative gross spread
+    ["0.0022988506", "0.23 %"],
+    ["-0.00001", "0.00 %"], // rounds to zero: no sign
+    ["-1.5E-3", "-0.15 %"],
+  ])("keeps the sign of a signed ratio: %s -> %s", (value, expected) => {
+    expect(formatRatioAsPercent(value, 2)).toBe(expected);
+  });
 });

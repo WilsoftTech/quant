@@ -24,9 +24,9 @@ export const CHART_COLORS = {
   border: "#243244",
   text: "#94a3b8",
   accent: "#00d4a0",
-  info: "#4a8cf7",
+  info: "#6aa0f9",
   positive: "#22c55e",
-  negative: "#f05656",
+  negative: "#f46c6c",
   warning: "#f59e0b",
 } as const;
 

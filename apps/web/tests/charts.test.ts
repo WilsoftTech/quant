@@ -3,7 +3,7 @@ import { join, relative } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { chartTime, plotCoordinate, seriesPoints } from "@/lib/charts/adapter";
+import { chartTime, HIDDEN_SEGMENT, plotCoordinate, seriesPoints } from "@/lib/charts/adapter";
 import { compareDecimal, isPositiveDecimal } from "@/lib/decimal";
 
 describe("compareDecimal", () => {
@@ -51,10 +51,56 @@ describe("chart adapter", () => {
       [{ v: "-1" }, { v: null }].map((x, i) => ({ ...x, at: `2026-12-20T10:0${i}:00Z` })),
       (i) => i.at,
       (i) => i.v,
-      () => "#ef4444",
+      { color: () => "#ef4444" },
     );
     expect(points[0].color).toBe("#ef4444");
     expect(points[1]).not.toHaveProperty("color");
+  });
+
+  it("fills intervals the API omitted, so elapsed time keeps its width", () => {
+    // 10:00 and 10:15 stored, nothing at 10:05 or 10:10: those must stay on the axis as gaps.
+    const items = [
+      { at: "2026-12-20T10:00:00Z", v: "1" },
+      { at: "2026-12-20T10:15:00Z", v: "2" },
+    ];
+    expect(seriesPoints(items, (i) => i.at, (i) => i.v, { stepSeconds: 300 })).toEqual([
+      { time: chartTime("2026-12-20T10:00:00Z"), value: 1 },
+      { time: chartTime("2026-12-20T10:05:00Z") },
+      { time: chartTime("2026-12-20T10:10:00Z") },
+      { time: chartTime("2026-12-20T10:15:00Z"), value: 2 },
+    ]);
+  });
+
+  it("breaks a line at a gap and keeps it continuous where every bucket has a value", () => {
+    const at = (m: number) => `2026-12-20T10:${String(m).padStart(2, "0")}:00Z`;
+    const gapped = seriesPoints(
+      [
+        { at: at(0), v: "1" },
+        { at: at(5), v: "2" },
+        { at: at(10), v: null },
+        { at: at(15), v: "3" },
+      ],
+      (i) => i.at,
+      (i) => i.v,
+      { stepSeconds: 300, line: true },
+    );
+    // The segment leaving 10:05 would bridge the gap to 10:15: it is hidden; 10:00→10:05 is drawn.
+    expect(gapped.map((p) => p.color)).toEqual([undefined, HIDDEN_SEGMENT, undefined, undefined]);
+    // An omitted interval breaks the line the same way.
+    const omitted = seriesPoints(
+      [{ at: at(0), v: "1" }, { at: at(15), v: "3" }],
+      (i) => i.at,
+      (i) => i.v,
+      { stepSeconds: 300, line: true },
+    );
+    expect(omitted[0].color).toBe(HIDDEN_SEGMENT);
+    const continuous = seriesPoints(
+      [0, 5, 10].map((m) => ({ at: at(m), v: "1" })),
+      (i) => i.at,
+      (i) => i.v,
+      { stepSeconds: 300, line: true },
+    );
+    expect(continuous.every((p) => p.color === undefined)).toBe(true);
   });
 });
 
@@ -70,14 +116,24 @@ describe("no floating point in financial code", () => {
       return statSync(path).isDirectory() ? files(path) : /\.(ts|tsx)$/.test(name) ? [path] : [];
     });
 
+  // Whitespace is allowed between the name and the parenthesis (`Number (x)`, `Number\n(x)`).
+  const conversion = /\b(?:parseFloat|Number|parseInt)\s*\(|\.\s*toFixed\s*\(/;
+
+  it("recognises conversions however they are spaced", () => {
+    for (const call of ["Number(x)", "Number (x)", "Number\n(x)", "parseFloat (x)", "parseInt\t(x)", "a.toFixed(2)", "a.toFixed (2)", "a\n  .toFixed(2)"]) {
+      expect(conversion.test(call), call).toBe(true);
+    }
+    for (const text of ["Number.isFinite(x)", "numbered(x)", "const NumberFormat = 1"]) {
+      expect(conversion.test(text), text).toBe(false);
+    }
+  });
+
   it("parses decimals with string math everywhere except the chart adapter", () => {
     const offenders = ["app", "components", "features", "hooks", "lib"]
       .flatMap((dir) => files(join(root, dir)))
       .map((path) => relative(root, path).replaceAll("\\", "/"))
       .filter((path) => !allowed.has(path))
-      .filter((path) =>
-        /\bparseFloat\(|\bNumber\(|\.toFixed\(|\bparseInt\(/.test(readFileSync(join(root, path), "utf8")),
-      );
+      .filter((path) => conversion.test(readFileSync(join(root, path), "utf8")));
     expect(offenders).toEqual([]);
   });
 });

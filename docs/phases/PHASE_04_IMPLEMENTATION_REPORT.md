@@ -30,7 +30,7 @@ A real-browser audit (headless Chrome, axe with every rule on) found problems th
 * sideways overflow on phones
 * a cost breakdown whose amounts were cut off in the mobile drawer
 
-All of them are fixed. The final pass reports **zero axe violations on every page at 1440 px and at 390 px**.
+All of them are fixed. The final pass reports **zero axe violations on every audited page at 1440 px and at 390 px**. `/settings/cost-profiles` was not audited.
 
 ## 2. Delivered
 
@@ -53,7 +53,8 @@ All of them are fixed. The final pass reports **zero axe violations on every pag
 * **Buckets** are aligned to midnight EAT (`date_bin` with a Kampala origin), so "hour of day" and "day" mean what an operator in Uganda reads on the clock.
 * **Window limits** are per bucket size (5m ≤ 72 h, 1h ≤ 30 d, 1d ≤ 90 d). They are checked before storage is touched, so a large request is a 422, not a slow query. The largest response is 864 buckets per side.
 * **Gaps** (no successful observation in a bucket) stay gaps in charts and tables, and a spread is only computed where both sides have a value.
-* **Stale history:** the chart is marked stale when its newest bucket is older than one bucket span plus 10 minutes, measured against when the response arrived.
+* **Stale history:** the chart is marked stale when its newest bucket is older than one bucket span plus 10 minutes, against a clock that keeps running while old data stays on screen.
+* **Gaps on the time axis:** intervals the API omits are filled with gap points, because the chart library spaces points by index, not elapsed time. A line is not drawn across a gap: the segment leaving the last point before it is transparent.
 
 ## 4. Accessibility
 
@@ -67,14 +68,14 @@ All of them are fixed. The final pass reports **zero axe violations on every pag
 | Finding (first pass) | Impact | Fix |
 |---|---|---|
 | `fg-subtle` text `#64748B` at 3.9:1 on panels (109 nodes on Markets alone) | serious | Token raised to `#8090A5` (≥ 4.8:1 on every background) |
-| `info` and `negative` badge text at 4.37:1 and 4.41:1 on their tinted backgrounds | serious | `#4A8CF7`, `#F05656` (≥ 4.6:1); chart colours updated to match |
+| `info` and `negative` badge text at 4.37:1 and 4.41:1 on their tinted backgrounds | serious | `#6AA0F9`, `#F46C6C` (≥ 4.55:1 on every background, tint included; first raised to `#4A8CF7`/`#F05656`, which still failed on `surface`, see §11); chart colours updated to match |
 | TradingView link distinguished from text by colour only | serious | Underlined |
 | Chart container had `role="img"` but holds the library's attribution link | serious | Chart is a `<figure>` named by its caption; no `img` role |
 | Six table wrappers scroll but cannot be reached by keyboard | serious | `scrollRegion(label)`: focusable, named region with the focus ring |
 | Pages wider than a 390 px screen (Overview +108 px, Merchants +300 px, every page +7 px) | layout | `min-w-0` on panels and grid columns; wordmark hidden below 400 px (the logo stays) |
 | Mobile drawer: cost breakdown table 28 rem wide, amounts scrolled out of view | usability | Table fits the drawer: labels wrap, amounts stay on one line |
 
-**Final pass:** **0 violations of any impact** on every page and in the open drawer, at both widths. No page scrolls sideways.
+**Final pass:** **0 violations of any impact** on every audited page and in the open drawer, at both widths. No audited page scrolls sideways.
 
 **Keyboard (real browser):**
 
@@ -127,17 +128,17 @@ This is a throttled desktop, not a physical phone. A check on a real mid-range A
 
 **Bundle:** the chart chunk is 170 KB (55.5 KB gzip), loaded only by `/markets` and `/analytics`.
 
-## 6. Verification (real results, 2026-12-23, Windows)
+## 6. Verification (real results, 2026-12-24 after the PR #6 review, Windows)
 
 | Command | Result |
 |---|---|
 | `uv run ruff format --check .` | 103 files already formatted |
 | `uv run ruff check .` | All checks passed |
 | `uv run mypy` | Success: no issues found in 102 source files |
-| `uv run pytest` with `TEST_DATABASE_URL` (local `wilsoft_quant_test`) | **367 passed**, 5 deselected (`live` marker), 0 skipped: every database test ran |
+| `uv run pytest` with `TEST_DATABASE_URL` (local `wilsoft_quant_test`) | **368 passed**, 5 deselected (`live` marker), 0 skipped: every database test ran |
 | `pnpm typecheck` | pass |
 | `pnpm lint` | pass |
-| `pnpm test` | **98 passed** (11 files) |
+| `pnpm test` | **114 passed** (11 files) |
 | `pnpm build` | success; 14 static routes including `/analytics` |
 
 ### Test coverage added
@@ -185,7 +186,7 @@ Afterwards the database holds only the 18 Binance snapshots and their 315 ad row
 | Every market and opportunity view shows data mode and freshness; stale and mock states tested | **Met.** Mode badges and simulation banners on every view; freshness or "last updated"/"generated" on each; stale history and stale snapshots tested. |
 | No displayed financial value computed with floating point (tested) | **Met.** Source scan test plus decimal-string formatting; one documented plotting exception (ADR 0013). |
 | 72 h charts render without visible lag on a mid-range phone (budget recorded) | **Met on a throttled proxy** (§5); a physical device is still to check. |
-| No critical accessibility violations; full keyboard navigation; reduced motion respected | **Met.** No violations of any impact in a real browser. Screen-reader listening pass outstanding. |
+| No critical accessibility violations; full keyboard navigation; reduced motion respected | **Met** on the audited pages: no violations of any impact in a real browser. `/settings/cost-profiles` not audited; screen-reader listening pass outstanding. |
 | Verified in a real browser, desktop and mobile viewport | **Met** with headless Chrome at 1440 px and 390 px; screenshots attached. |
 | Full verification list passes | **Met** (§6). |
 
@@ -199,3 +200,28 @@ Afterwards the database holds only the 18 Binance snapshots and their 315 ad row
 
 ## 10. Safety posture
 Unchanged. All new endpoints are GET and read only. No control touches Binance or funds. Counterparties appear only as pseudonyms. Mock data is labelled everywhere it appears. No new secrets, no `NEXT_PUBLIC_*` additions, no cloud resources.
+
+## 11. Review of Phase 04 (PR #6)
+CodeRabbit raised 17 findings (2 major, 15 minor). All were valid, and all were fixed. Each web fix has a test that fails on the code before the fix (16 tests failed when the source changes were set aside).
+
+| Finding | Fix |
+|---|---|
+| **Major:** rail price averages counted empty books (successful, no price) in their weight | Storage now counts priced observations (`priced`); the price average uses that count, uptime and liquidity still use every successful observation |
+| **Major:** "Recent (stored)" was hidden while the engine is idle, although stored history does not need it | Toggle always shown; Active explains that nothing is active while idle |
+| Badge text on `surface` still below 4.5:1 after composing the 12 % tint | `info` `#6AA0F9`, `negative` `#F46C6C`; checked over every background token |
+| Lines were joined across missing buckets (the library drops gap points) | Segment leaving the last point before a gap is transparent |
+| Intervals with no stored data collapsed on the time axis | Gap points fill the grid at the bucket size (markets and analytics) |
+| History staleness compared against the last response, so failed refreshes kept old data "fresh" | Live clock (`useNow`, every 30 s) |
+| Headline paired an older spread with the newest bucket's time | Shows the spread's own time when the newest bucket has none |
+| Negative spread ratios were shown raw (`-0.0022988506`) | `formatRatioAsPercent` keeps the sign (`-0.23 %`) |
+| `/markets#slice-…` did not scroll: the target appears only after the feed loads | Scroll once when it renders, never on later polls |
+| Merchant selection ignored hash changes without a reload | Follows `hashchange` and `popstate`; an invalid key clears it |
+| An error from another view or window showed (or hid the list) while the selected one loaded | `useApiResource` scopes status and error to the current loader; Opportunities shows an error with Retry for the selected view |
+| The no-float scan missed `Number (x)` and similar spacing | Whitespace-tolerant pattern with paired positive and negative cases |
+| Analytics showed only when the report was generated, not how old its data is | `freshness` (newest successful observation) in the response, badge, stale warning and footer |
+| Database test assumed one 5-minute bucket per cycle (flaky at a boundary) | Accepts one or more buckets |
+| ADR 0014 understated Markets polling (6/min) | About 14/min, itemised |
+| Accessibility claims said "every page" although `/settings/cost-profiles` was not audited | Limited to the audited pages in the report and DESIGN.md |
+
+The real-browser audit (§4, §5) was not repeated after these changes. The colour change was verified by computing contrast over every background, not in a browser.
+

@@ -23,7 +23,7 @@ from app.core.errors import AppError, ErrorCode, ErrorResponse
 from app.domain.market import TradeDirection
 from app.domain.market_analytics import Bucket, market_analytics, spread_series
 from app.domain.profitability import P2PRole, ResolvedCosts
-from app.domain.provider import ProviderHealth
+from app.domain.provider import DataFreshness, DataMode, ProviderHealth
 from app.schemas.analytics import AggregateHistory, AnalyticsSummary
 from app.schemas.common import ApiResponse, envelope
 from app.schemas.costs import CostProfileOverview, CostSimulationView, TariffDetail
@@ -335,7 +335,7 @@ async def get_analytics_summary(
     now = container.ingestion.now()
     since = now - timedelta(days=days)
 
-    hourly, alerts = await _read(
+    hourly, alerts, observed = await _read(
         lambda: (
             repository.bucketed_history(
                 provider_id=provider.provider_id,
@@ -346,8 +346,19 @@ async def get_analytics_summary(
                 origin=_bucket_origin(container),
             ),
             repository.alerts_opened_since(provider.provider_id, since),
+            repository.latest_observation(
+                provider_id=provider.provider_id, pair=pair, payment_method_ids=methods
+            ),
         )
     )
+    # Report time says when this was computed; freshness says how old the data behind it is.
+    if observed is None:
+        freshness = DataFreshness.unavailable()
+    elif provider.data_mode is DataMode.MOCK:
+        freshness = DataFreshness.mock(observed)
+    else:
+        stale_after = container.ingestion.config.stale_after_seconds
+        freshness = DataFreshness.live(observed, stale_after).evaluated_at(now)
     timezone = container.settings.app_timezone
     stats = market_analytics(hourly, methods=methods, alerts_opened=alerts, timezone=timezone)
     summary = AnalyticsSummary(
@@ -357,6 +368,7 @@ async def get_analytics_summary(
         days=days,
         timezone=timezone,
         generated_at=now,
+        freshness=freshness,
         rails=list(stats.rails),
         pairs=list(stats.pairs),
         uptime=list(stats.uptime),

@@ -16,8 +16,8 @@
   /* Brand */
   --color-accent: #00d4a0;
   --color-accent-muted: #00d4a01f;
-  --color-info: #4a8cf7;
-  --color-info-muted: #4a8cf71f;
+  --color-info: #6aa0f9;
+  --color-info-muted: #6aa0f91f;
 
   /* Text */
   --color-fg: #f1f5f9;
@@ -27,8 +27,8 @@
   /* Semantic */
   --color-positive: #22c55e;
   --color-positive-muted: #22c55e1f;
-  --color-negative: #f05656;
-  --color-negative-muted: #f056561f;
+  --color-negative: #f46c6c;
+  --color-negative-muted: #f46c6c1f;
   --color-warning: #f59e0b;
   --color-warning-muted: #f59e0b1f;
 

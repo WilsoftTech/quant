@@ -64,6 +64,9 @@ class SeriesBucket(_Value):
     #: Successful and failed polling attempts in the bucket.
     samples: int
     failed: int
+    #: Successful attempts that found a price. An empty book succeeds without one: it counts
+    #: towards uptime and (as zero) towards liquidity, but not towards the price average.
+    priced: int
     best_min: Decimal | None
     best_max: Decimal | None
     best_avg: Decimal | None
@@ -135,7 +138,7 @@ class RailStats(_Value):
     failed: int
     #: Successful attempts / all attempts. None without attempts.
     uptime_ratio: Decimal | None
-    #: Averages weighted by successful observations.
+    #: Price averaged over observations that had a price; liquidity over every successful one.
     best_avg: Decimal | None
     liquidity_avg: Decimal | None
 
@@ -203,7 +206,6 @@ def _rail_stats(buckets: Sequence[SeriesBucket]) -> list[RailStats]:
     for (method, direction), items in sorted(grouped.items()):
         samples = sum(i.samples for i in items)
         failed = sum(i.failed for i in items)
-        ok = [(i, i.samples - i.failed) for i in items]
         stats.append(
             RailStats(
                 payment_method_id=method,
@@ -211,8 +213,8 @@ def _rail_stats(buckets: Sequence[SeriesBucket]) -> list[RailStats]:
                 samples=samples,
                 failed=failed,
                 uptime_ratio=_ratio(Decimal(samples - failed), Decimal(samples)),
-                best_avg=_weighted([(i.best_avg, n) for i, n in ok]),
-                liquidity_avg=_weighted([(i.liquidity_avg, n) for i, n in ok]),
+                best_avg=_weighted([(i.best_avg, i.priced) for i in items]),
+                liquidity_avg=_weighted([(i.liquidity_avg, i.samples - i.failed) for i in items]),
             )
         )
     return stats

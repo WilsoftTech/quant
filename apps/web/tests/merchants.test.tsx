@@ -127,4 +127,34 @@ describe("Merchants", () => {
     expect(merchantFromHash(`#${key}`)).toBe(key);
     window.history.replaceState(null, "", "/");
   });
+
+  it("follows the hash when it changes without a reload", async () => {
+    const first = "0123456789abcdef0123456789abcdef";
+    const second = "fedcba9876543210fedcba9876543210";
+    window.history.replaceState(null, "", `/merchants#${first}`);
+    try {
+      renderMerchants({
+        "/ingestion/status": { body: ingestionStatus() },
+        "/merchants": { body: list(merchantSummary()) },
+        [`/merchants/${first}`]: { body: merchantDetail() },
+        [`/merchants/${second}`]: { body: merchantDetail({ advertiser_key: second }) },
+      });
+      expect(await screen.findByText(first)).toBeInTheDocument();
+
+      act(() => {
+        window.history.replaceState(null, "", `/merchants#${second}`);
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      expect(await screen.findByText(second)).toBeInTheDocument();
+      expect(screen.queryByText(first)).not.toBeInTheDocument();
+
+      act(() => {
+        window.history.replaceState(null, "", "/merchants#not-a-key");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      expect(await screen.findByText("Select a counterparty to see its stored history.")).toBeInTheDocument();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
 });

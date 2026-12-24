@@ -352,7 +352,12 @@ def _summary_row(
     minutes: int,
     price: str | None,
     method: str = "MTNMobileMoney",
+    *,
+    empty: bool = False,
 ) -> None:
+    """A summary row: priced, failed (``price=None``) or an empty book (``empty=True``)."""
+
+    ok = price is not None or empty
     session.execute(
         text(
             "INSERT INTO market_snapshots (provider_id, asset_code, fiat_code, direction, "
@@ -363,11 +368,11 @@ def _summary_row(
         {
             "direction": direction,
             "method": method,
-            "status": "OK" if price else "FAILED",
-            "error": None if price else "PROVIDER_TIMEOUT",
+            "status": "OK" if ok else "FAILED",
+            "error": None if ok else "PROVIDER_TIMEOUT",
             "at": OBSERVED + timedelta(minutes=minutes),
             "price": Decimal(price) if price else None,
-            "liquidity": Decimal("100.5") if price else None,
+            "liquidity": Decimal("100.5") if price else (Decimal(0) if empty else None),
         },
     )
 
@@ -384,6 +389,7 @@ def test_bucketed_history_aggregates_numeric_values_in_sql(
             (31, "3710.000000000000000001"),
         ):
             _summary_row(session, "USER_BUYS_ASSET", minutes, price)
+        _summary_row(session, "USER_BUYS_ASSET", 5, None, empty=True)  # succeeded, no ads
         _summary_row(session, "USER_SELLS_ASSET", 2, "3760.5")
         _summary_row(session, "USER_SELLS_ASSET", 2, "9999", method="BANK")  # not requested
     kampala = datetime(2000, 1, 1, tzinfo=ZoneInfo("Africa/Kampala"))
@@ -404,11 +410,11 @@ def test_bucketed_history_aggregates_numeric_values_in_sql(
         TradeDirection.USER_SELLS_ASSET,
     )
     assert buy.start == OBSERVED  # 12:00 UTC is 15:00 in Kampala, a whole hour
-    assert (buy.samples, buy.failed) == (4, 1)
+    assert (buy.samples, buy.failed, buy.priced) == (5, 1, 3)  # the empty book has no price
     assert (buy.best_min, buy.best_max) == (Decimal("3700"), Decimal("3710.000000000000000001"))
     assert buy.best_avg == Decimal("3704.00000000")  # NUMERIC average, rounded to 8 digits
     assert isinstance(buy.best_avg, Decimal)
-    assert buy.liquidity_avg == Decimal("100.5")
+    assert buy.liquidity_avg == Decimal("75.375")  # the empty book counts as zero liquidity
     (hour,) = spread_series([buy, sell], buy_method="MTNMobileMoney", sell_method="MTNMobileMoney")
     assert hour.spread == Decimal("56.5")
 
@@ -416,8 +422,17 @@ def test_bucketed_history_aggregates_numeric_values_in_sql(
     assert [(b.direction.value, b.start.minute, b.samples) for b in five] == [
         ("USER_BUYS_ASSET", 0, 3),
         ("USER_SELLS_ASSET", 0, 1),
+        ("USER_BUYS_ASSET", 5, 1),
         ("USER_BUYS_ASSET", 30, 1),
     ]
+    latest = repository.latest_observation(
+        provider_id="binance", pair=PAIR, payment_method_ids=["MTNMobileMoney"]
+    )
+    assert latest == OBSERVED + timedelta(minutes=31)  # successful rows of the requested rails
+    assert (
+        repository.latest_observation(provider_id="binance", pair=PAIR, payment_method_ids=[])
+        is None
+    )
     (day_buy, _) = load(timedelta(days=1))
     assert day_buy.start == datetime(2026, 12, 19, 21, 0, tzinfo=UTC)  # Kampala midnight
     assert (
@@ -550,14 +565,22 @@ def test_ingestion_runs_end_to_end_through_the_api(
             },
         ).json()
         assert aggregate["meta"]["data_mode"] == "MOCK"
-        (first,) = aggregate["data"]["buckets"]
-        assert first["buy"]["best_avg"] == "4005.00000000"  # a decimal string, never a float
-        assert first["spread"] is None or isinstance(first["spread"], str)
-        assert aggregate["data"]["latest_bucket"] == first["start"]
+        # The mock provider stamps observations with the real clock, and requests are spaced,
+        # so a cycle may straddle a 5-minute boundary: one or more buckets.
+        buckets = aggregate["data"]["buckets"]
+        assert buckets
+        buy = next(b["buy"] for b in buckets if b["buy"] and b["buy"]["best_avg"] is not None)
+        assert buy["best_avg"] == "4005.00000000"  # a decimal string, never a float
+        assert buy["priced"] >= 1
+        assert all(b["spread"] is None or isinstance(b["spread"], str) for b in buckets)
+        assert aggregate["data"]["latest_bucket"] == buckets[-1]["start"]
 
         summary = client.get("/api/v1/analytics/summary", params={"days": 1}).json()["data"]
         assert summary["data_mode"] == "MOCK"
         assert summary["timezone"] == "Africa/Kampala"
+        # Freshness of the observations, separate from when the report was generated.
+        assert summary["freshness"]["state"] == "MOCK"
+        assert summary["freshness"]["observed_at"] is not None
         assert {r["direction"] for r in summary["rails"]} == {"USER_BUYS_ASSET", "USER_SELLS_ASSET"}
         assert sum(day["samples"] for day in summary["uptime"]) >= 6
 

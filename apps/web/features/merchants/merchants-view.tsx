@@ -1,7 +1,7 @@
 "use client";
 
 import { PauseCircle, Store } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { Badge, DataModeBadge } from "@/components/ui/badge";
 import { Panel, Stat } from "@/components/ui/panel";
@@ -46,6 +46,17 @@ export function MerchantsView({ client = apiClient }: { client?: ApiClient }) {
   const setSelected = useCallback((key: string | null) => {
     setSelectedState(key);
     window.history.replaceState(null, "", key ? `#${key}` : window.location.pathname);
+  }, []);
+  // Follow the URL when it changes without a reload (a new link, Back/Forward): the History panel
+  // must always show the counterparty the address names, and nothing for an invalid key.
+  useEffect(() => {
+    const follow = () => setSelectedState(merchantFromHash(window.location.hash));
+    window.addEventListener("hashchange", follow);
+    window.addEventListener("popstate", follow);
+    return () => {
+      window.removeEventListener("hashchange", follow);
+      window.removeEventListener("popstate", follow);
+    };
   }, []);
   const status = resource.data?.status;
 

@@ -9,6 +9,7 @@ import { Panel } from "@/components/ui/panel";
 import { scrollRegion } from "@/components/ui/scroll-region";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/states";
 import { useApiResource } from "@/hooks/use-api-resource";
+import { useNow } from "@/hooks/use-now";
 import type { ApiClient } from "@/lib/api/client";
 import { seriesPoints } from "@/lib/charts/adapter";
 import { compareDecimal } from "@/lib/decimal";
@@ -32,6 +33,8 @@ const BUCKET_TEXT: Record<HistoryBucket, string> = { "5m": "5-minute", "1h": "ho
 const HISTORY_REFRESH_MS = 60_000;
 /** A newest bucket older than its span plus this margin means polling stopped. */
 const STALE_MARGIN_MS = 10 * 60_000;
+/** How often retained history is re-checked for staleness. */
+const STALE_CHECK_MS = 30_000;
 
 const SELECT =
   "h-9 rounded-md border border-border bg-surface px-2.5 text-sm text-fg focus-visible:border-border-strong";
@@ -145,7 +148,6 @@ export function MarketCharts({
             history={data}
             pairText={pairText}
             rangeLabel={range.label}
-            checkedAt={history.updatedAt?.getTime() ?? null}
           />
         )}
         {history.status === "error" && data && (
@@ -160,24 +162,30 @@ function HistoryCharts({
   history,
   pairText,
   rangeLabel,
-  checkedAt,
 }: {
   history: AggregateHistory;
   pairText: string;
   rangeLabel: string;
-  /** When this response arrived: staleness is judged against the time it was read. */
-  checkedAt: number | null;
 }) {
   const { buckets, pair } = history;
-  const stale = checkedAt !== null && isHistoryStale(history, checkedAt);
+  // A live clock: data kept on screen after failed refreshes still turns stale when it ages.
+  const now = useNow(STALE_CHECK_MS);
+  const stale = now !== null && isHistoryStale(history, now);
   const latest = [...buckets].reverse().find((b) => b.spread !== null);
+  // The newest bucket may have only one side priced: never pair an older spread with its time.
+  const latestIsNewest =
+    latest !== undefined &&
+    history.latest_bucket !== null &&
+    Date.parse(latest.start) === Date.parse(history.latest_bucket);
   const scope = `${pairText}, last ${rangeLabel} in ${BUCKET_TEXT[history.bucket]} buckets`;
 
   const charts = useMemo(() => {
     const at = (b: SpreadBucket) => b.start;
+    const step = BUCKET_MS[history.bucket] / 1000;
+    const line = { stepSeconds: step, line: true };
     const priceSeries: ChartSeries[] = [
-      { id: "buy", label: "Best buy (avg)", kind: "line", color: CHART_COLORS.info, points: seriesPoints(buckets, at, (b) => b.buy?.best_avg) },
-      { id: "sell", label: "Best sell (avg)", kind: "line", color: CHART_COLORS.accent, dashed: true, points: seriesPoints(buckets, at, (b) => b.sell?.best_avg) },
+      { id: "buy", label: "Best buy (avg)", kind: "line", color: CHART_COLORS.info, points: seriesPoints(buckets, at, (b) => b.buy?.best_avg, line) },
+      { id: "sell", label: "Best sell (avg)", kind: "line", color: CHART_COLORS.accent, dashed: true, points: seriesPoints(buckets, at, (b) => b.sell?.best_avg, line) },
     ];
     const spreadSeries: ChartSeries[] = [
       {
@@ -185,17 +193,18 @@ function HistoryCharts({
         label: "Gross spread (sell − buy); red below zero",
         kind: "histogram",
         color: CHART_COLORS.positive,
-        points: seriesPoints(buckets, at, (b) => b.spread, (b) =>
-          compareDecimal(b.spread, "0") < 0 ? CHART_COLORS.negative : CHART_COLORS.positive,
-        ),
+        points: seriesPoints(buckets, at, (b) => b.spread, {
+          stepSeconds: step,
+          color: (b) => (compareDecimal(b.spread, "0") < 0 ? CHART_COLORS.negative : CHART_COLORS.positive),
+        }),
       },
     ];
     const liquiditySeries: ChartSeries[] = [
-      { id: "buy-liquidity", label: `Buy side (${pair.asset})`, kind: "line", color: CHART_COLORS.info, points: seriesPoints(buckets, at, (b) => b.buy?.liquidity_avg) },
-      { id: "sell-liquidity", label: `Sell side (${pair.asset})`, kind: "line", color: CHART_COLORS.accent, dashed: true, points: seriesPoints(buckets, at, (b) => b.sell?.liquidity_avg) },
+      { id: "buy-liquidity", label: `Buy side (${pair.asset})`, kind: "line", color: CHART_COLORS.info, points: seriesPoints(buckets, at, (b) => b.buy?.liquidity_avg, line) },
+      { id: "sell-liquidity", label: `Sell side (${pair.asset})`, kind: "line", color: CHART_COLORS.accent, dashed: true, points: seriesPoints(buckets, at, (b) => b.sell?.liquidity_avg, line) },
     ];
     return { priceSeries, spreadSeries, liquiditySeries };
-  }, [buckets, pair.asset]);
+  }, [buckets, history.bucket, pair.asset]);
 
   return (
     <div className="space-y-5">
@@ -204,9 +213,10 @@ function HistoryCharts({
           Newest bucket {formatDateTime(history.latest_bucket)}
           {latest ? (
             <>
-              {" "}· gross spread{" "}
+              {latestIsNewest ? " · gross spread " : " · no spread in it (one side unpriced); last gross spread "}
               <span className="figure text-fg">{price(latest.spread)} {pair.fiat}</span> (
               {formatRatioAsPercent(latest.spread_ratio, 2)})
+              {!latestIsNewest && <> at {formatDateTime(latest.start)}</>}
             </>
           ) : (
             " · no bucket with both sides priced"

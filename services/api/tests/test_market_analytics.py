@@ -30,15 +30,18 @@ def bucket(
     *,
     samples: int = 60,
     failed: int = 0,
+    priced: int | None = None,
     liquidity: str | None = "1000",
 ) -> SeriesBucket:
     value = D(price) if price is not None else None
+    ok = samples - failed
     return SeriesBucket(
         payment_method_id=method,
         direction=direction,
         start=T0 + timedelta(hours=hour),
         samples=samples,
         failed=failed,
+        priced=(ok if value is not None else 0) if priced is None else priced,
         best_min=value,
         best_max=value,
         best_avg=value,
@@ -139,3 +142,18 @@ def test_spread_arithmetic_is_exact_decimal(value: str) -> None:
     rows = [bucket(MTN, BUY, 0, value), bucket(MTN, SELL, 0, "3800")]
     (only,) = spread_series(rows, buy_method=MTN, sell_method=MTN)
     assert only.spread == D("3800") - D(value)
+
+
+def test_price_average_is_weighted_by_observations_that_had_a_price() -> None:
+    # Hour 0: one price of 4000 and 59 empty books (successful, no price, zero liquidity).
+    # Hour 1: 60 prices of 4400. The price average must not count the empty books.
+    rows = [
+        bucket(MTN, BUY, 0, "4000", samples=60, priced=1, liquidity="0"),
+        bucket(MTN, BUY, 1, "4400", samples=60, priced=60, liquidity="1000"),
+    ]
+    (rail,) = market_analytics(rows, methods=[MTN], alerts_opened=[], timezone="UTC").rails
+    # (4000 x 1 + 4400 x 60) / 61, to 8 places.
+    assert rail.best_avg == D("4393.44262295")
+    # Liquidity and uptime still count every successful observation, empty books included.
+    assert rail.liquidity_avg == D("500")
+    assert rail.uptime_ratio == D("1")
