@@ -73,7 +73,14 @@ One existing test changed: `test_notification_database.py` pinned the Alembic he
 
 Neon (`production` branch): `alembic upgrade head` ran `0004 → 0005 → 0006`; `alembic current` reports `0006_paper_trading (head)`; `alembic check` reports no new upgrade operations.
 
-Not run: a backtest or a forward run on real stored data.
+**First backtest on Neon (2026-12-24).**
+
+* **Setup:** strategy `mtn-same-rail-example` v1 imported by Karugaba (sha256 `0aaf45f4…`). Run `d868338a-6855-4015-8190-1742f0efa533`, 7 days (2026-12-17 20:23 to 2026-12-24 20:23 UTC), seed 1, `strategies/assumptions.toml`.
+* **Result:** 0 snapshots in 0 ticks, 0 cycles, net P&L 0 UGX; every sensitivity scenario 0.
+* **Why:** Neon holds **no** market snapshots (`market_snapshots` and `advertisement_snapshots` are empty), because ingestion has not stored data there. No settlement profile is verified either. The run tested the end-to-end path only, not a strategy.
+* **Import note:** the first import attempt failed with a transient `OperationalError`; the retry succeeded.
+
+Not run: a forward run on real stored data.
 
 ## 6. Acceptance criteria
 
