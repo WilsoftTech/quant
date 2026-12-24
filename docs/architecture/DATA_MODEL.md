@@ -233,4 +233,4 @@ Stored merchant scores (computed on read, ADR 0011), real (non-paper) ledgers, a
 | Local development | Docker `db` service → `wilsoft_quant` |
 | Automated tests | `wilsoft_quant_test` (created by `infra/postgres/init`). Tests refuse any database whose name does not end in `_test`. |
 | CI | Throwaway Postgres service container `wilsoft_quant_test` |
-| Neon (production branch) | Project `billowing-wind-85950469`, branch `production`, provisioned 2026-12-20. Pooled URL → `DATABASE_URL`, direct URL → `DIRECT_DATABASE_URL` (migrations). Migrated to `0003_opportunity_engine` on 2026-12-21 (`alembic check`: no drift). |
+| Neon (production branch) | Project `billowing-wind-85950469`, branch `production`, provisioned 2026-12-20. Pooled URL → `DATABASE_URL`, direct URL → `DIRECT_DATABASE_URL` (migrations). Migrated to `0003_opportunity_engine` on 2026-12-21, and to `0006_paper_trading` (through `0005`) on 2026-12-24 (`alembic check`: no drift). |

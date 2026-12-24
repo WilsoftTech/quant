@@ -43,7 +43,7 @@ Each phase starts only with explicit approval, ends with a report in `docs/phase
 
 ## Cross-phase prerequisites
 * **Before Phase 02:** provision Neon (pooled and direct URLs); confirm the public Binance endpoints are reachable from the intended host.
-  * Neon: **done 2026-12-20** (Postgres only). Project `billowing-wind-85950469`, branch `production`; migrations `0001_initial_foundation` and `0002_market_data_ingestion` applied, then `0003_opportunity_engine` and `0004_verified_tariffs` on 2026-12-21; `/ready` reports the database `ok`. Neon Auth, AI Gateway, Functions and Realtime are not used (ADR 0006, phase plan).
+  * Neon: **done 2026-12-20** (Postgres only). Project `billowing-wind-85950469`, branch `production`; migrations `0001_initial_foundation` and `0002_market_data_ingestion` applied, then `0003_opportunity_engine` and `0004_verified_tariffs` on 2026-12-21, `0005_notification_deliveries` and `0006_paper_trading` on 2026-12-24; `/ready` reports the database `ok`. Neon Auth, AI Gateway, Functions and Realtime are not used (ADR 0006, phase plan).
 * **Before Phase 02 stores history / before Phase 10:** resolve the Binance data-usage and redistribution terms.
   * Phase 02: still open. Interim mitigation in ADR 0008 (pseudonyms, 7/90-day retention, no redistribution). Must be resolved before Phase 10.
 * **Before Phase 07:** read-only, IP-restricted Binance API key.

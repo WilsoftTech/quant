@@ -7,7 +7,7 @@
 | Plan | [PHASE_06_PLAN.md](PHASE_06_PLAN.md), approved by the operator on 2026-12-24 |
 | Decisions | [ADR 0016](../decisions/0016-simulation-execution-assumptions.md) (simulation and execution assumptions), [ADR 0017](../decisions/0017-simulation-control-surface.md) (control surface) |
 | New dependencies | None |
-| Migration | `0006_paper_trading` (reversible; not yet applied to Neon) |
+| Migration | `0006_paper_trading` (reversible). Applied to Neon on 2026-12-24 together with `0005`; `alembic check`: no drift |
 | Production readiness | **Not claimed.** No trade can be simulated until tariffs are verified; the forward run of several days has not been done. |
 
 ## 1. Summary
@@ -71,7 +71,9 @@ One existing test changed: `test_notification_database.py` pinned the Alembic he
 | `pnpm test` | **130 passed** |
 | `pnpm build` | success; 15 static routes, `/paper-trading` among them |
 
-Not run: a backtest or a forward run on real stored data. The API's `DATABASE_URL` points at the Neon production branch, which is still at migration `0004`. Applying `0005` and `0006` there, and writing runs, needs the operator's approval.
+Neon (`production` branch): `alembic upgrade head` ran `0004 → 0005 → 0006`; `alembic current` reports `0006_paper_trading (head)`; `alembic check` reports no new upgrade operations.
+
+Not run: a backtest or a forward run on real stored data.
 
 ## 6. Acceptance criteria
 
@@ -81,7 +83,7 @@ Not run: a backtest or a forward run on real stored data. The API's `DATABASE_UR
 | With zero failure probability, zero latency and the same cost profile, the backtest matches the Phase 03 evaluator exactly (tested) | **Met.** |
 | With prices held constant, failures or latency never increase P&L (tested over seeds); on recorded prices both directions are reported | **Met.** Tested over seeds; the sensitivity report shows latency ×2 and ×4 next to the base and frictionless runs. |
 | All metrics are Decimal, with documented formulas and rounding | **Met.** FINANCIAL_PRECISION §10. |
-| A forward paper-trading run of at least several days, reported with its limitations | **Not met: blocked.** It needs migration `0006` on the database the API uses, ingestion running continuously (the always-on host is not provisioned), and verified tariffs. Without verified tariffs the run would record zero cycles, and its report would say so. |
+| A forward paper-trading run of at least several days, reported with its limitations | **Not met: blocked.** It needs ingestion running continuously (the always-on host is not provisioned), and verified tariffs. Without verified tariffs the run would record zero cycles, and its report would say so. |
 | Full verification list passes | **Met** (§5). |
 
 ## 7. Known limitations
@@ -103,6 +105,5 @@ Not run: a backtest or a forward run on real stored data. The API's `DATABASE_UR
 Phase 07 (portfolio and double-entry accounting) can start independently. Before Phase 06 results mean anything:
 
 1. Verify the tariffs and settlement profile of at least one route.
-2. Apply migrations `0005` and `0006` to Neon (approval needed).
-3. Run a backtest over the stored window, then a forward paper run of several days on the always-on host (approval needed), and append the results to this report.
-4. Calibrate the assumptions from Phase 07 reconciliation data when it exists.
+2. Run a backtest over the stored window, then a forward paper run of several days on the always-on host (approval needed), and append the results to this report.
+3. Calibrate the assumptions from Phase 07 reconciliation data when it exists.
