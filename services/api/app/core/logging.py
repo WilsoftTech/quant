@@ -21,12 +21,13 @@ REDACTED: Final = "[REDACTED]"
 
 _SENSITIVE_KEY = re.compile(
     r"(pass(word)?|secret|token|api[_-]?key|apikey|authorization|cookie|signature|"
-    r"credential|private[_-]?key|database_url|dsn)",
+    r"credential|private[_-]?key|database_url|dsn|encryption[_-]?keys?|counterparty|memo|phone)",
     re.IGNORECASE,
 )
 _KEY_VALUE = re.compile(
     # key=value / key: value pairs where the key is sensitive (query strings, headers)
-    r"(?i)\b([\w-]*(?:secret|token|api[_-]?key|apikey|signature|password|authorization)"
+    r"(?i)\b([\w-]*(?:secret|token|api[_-]?key|apikey|signature|password|authorization|"
+    r"encryption[_-]?keys?|counterparty|memo|phone)"
     r"[\w-]*)(\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|(?:bearer\s+|basic\s+)?[^\s&,;]+)"
 )
 _AUTH_SCHEME = re.compile(r"(?i)\b(bearer|basic)(\s+)([A-Za-z0-9._~+/=-]{8,})")

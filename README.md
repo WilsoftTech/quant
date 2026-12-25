@@ -5,13 +5,13 @@
 > **Status: Phase 04 (dashboard) implemented**, on top of Phase 03A (verified cost profiles). No net profit is shown until you have verified every charge on a route. The system is **read-only**: it analyses opportunities but cannot place trades, move funds or release escrow. Opportunities are indicative, not financial advice. There is **no authentication yet**, so run it only on localhost or a protected private network. See [ROADMAP.md](ROADMAP.md).
 
 ## Contents
-[Overview](#overview) · [Architecture](#architecture) · [Prerequisites](#prerequisites) · [Installation](#installation) · [Environment](#environment-setup) · [Local development](#local-development) · [Docker](#docker) · [Testing](#testing) · [API](#api) · [Limitations](#current-limitations) · [Troubleshooting](#troubleshooting)
+[Overview](#overview) · [Architecture](#architecture) · [Prerequisites](#prerequisites) · [Installation](#installation) · [Environment](#environment-setup) · [Local development](#local-development) · [Ledger](#ledger-statements-and-reconciliation-real-books) · [Backups](#backups-and-point-in-time-restore) · [Docker](#docker) · [Testing](#testing) · [API](#api) · [Limitations](#current-limitations) · [Troubleshooting](#troubleshooting)
 
 ## Overview
 
-| Area | State after Phase 06 |
+| Area | State after Phase 07 |
 |---|---|
-| Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history and bucketed aggregates (SQL, NUMERIC), analytics summary, alerts, notification status and deliveries, opportunities, paper-trading runs and strategies, cost profiles and cost simulation, merchants; gzip for large responses |
+| Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history and bucketed aggregates (SQL, NUMERIC), analytics summary, alerts, notification status and deliveries, opportunities, paper-trading runs and strategies, cost profiles and cost simulation, merchants, ledger (trial balance, journal, trade cycles), reconciliation, portfolio; gzip for large responses |
 | Market data | Mock provider (explicit opt-in, labelled *simulation*) and Binance P2P provider (public endpoints verified live 2026-12-20) |
 | Ingestion | In-process scheduler (off by default): polls every payment method in both directions, spaced requests, jittered exponential backoff, freshness/staleness, provider alerts, hourly retention ([ADR 0007](docs/decisions/0007-in-process-ingestion-scheduler.md)) |
 | Storage | NUMERIC snapshot summaries (90 days) and ad-level rows (7 days); advertiser nicknames replaced by an HMAC pseudonym ([ADR 0008](docs/decisions/0008-snapshot-storage-minimization-retention.md)); opportunities (ended ones 90 days) ; append-only tariffs, reviews and settlement profiles |
@@ -19,10 +19,11 @@
 | Costs | Versioned tariffs with source evidence and review history; explicit settlement routes; one profitability gate that withholds net profit unless every charge is verified, in force and applicable ([ADR 0012](docs/decisions/0012-verified-tariffs-and-profitability-gate.md)) |
 | Alerts | Telegram `sendMessage` to one chat, outbound only (off by default): net-profitable opportunities (verified costs only, once confirmed) and provider alerts; dedup, Telegram-safe spacing, hourly cap, bounded retries, quiet hours, daily digest; every decision audited ([ADR 0015](docs/decisions/0015-telegram-alert-delivery.md)) |
 | Paper trading | Deterministic backtests of versioned strategies over stored snapshots, with modelled latency, cancellations, timeouts, partial fills and transfer failures; metrics, sensitivity and bit-for-bit verification; optional forward paper run on live snapshots (off by default). Every result labelled `PAPER`; nothing is ever ordered ([ADR 0016](docs/decisions/0016-simulation-execution-assumptions.md), [0017](docs/decisions/0017-simulation-control-surface.md)) |
+| Accounting | The operator's real books (`REAL`, separate from `PAPER`): double-entry ledger balanced per currency in the domain and at commit, append-only with reversals; Binance P2P order history through a signed, read-only key checked before every fetch; mapped CSV statement imports with encrypted personal fields; reconciliation with an exceptions queue; portfolio valued at the conservative bid. Every write is an operator CLI command ([ADR 0018](docs/decisions/0018-signed-read-only-account-history-and-ledger.md), [0019](docs/decisions/0019-portfolio-valuation-conservative-bid.md)) |
 | Financial core | Decimal-only money, quantity and rate types; documented rounding policy |
-| Database | SQLAlchemy 2 + Alembic (`0006`); Neon provisioned (Postgres only, at `0006` since 2026-12-24); local Postgres via Docker |
-| Frontend | Next.js terminal shell: overview; markets (ingestion status, alerts, filterable ad tables with merchant grades, price/spread/liquidity charts from 6 h to 90 d); opportunities (active and recent, detail drawer with cost breakdown, freshness countdown and links to the snapshot and counterparty); merchants (scores, stored history, deep links); analytics (rail comparison, daily and by-hour gross spread, provider uptime); alerts (rules in effect, deliveries, suppressions, failures); paper trading (runs, metrics, equity curve, cost breakdown, sensitivity, cycles, limitations); settings with cost profiles and cost simulator. Accessibility audited with axe in a real browser ([ADR 0013](docs/decisions/0013-chart-library-lightweight-charts.md), [0014](docs/decisions/0014-motion-polling-compression.md)) |
-| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0017, Telegram Bot API verification, phase plans and reports |
+| Database | SQLAlchemy 2 + Alembic (`0007`); Neon provisioned (Postgres only, at `0006` since 2026-12-24; `0007` not applied yet); local Postgres via Docker |
+| Frontend | Next.js terminal shell: overview; markets (ingestion status, alerts, filterable ad tables with merchant grades, price/spread/liquidity charts from 6 h to 90 d); opportunities (active and recent, detail drawer with cost breakdown, freshness countdown and links to the snapshot and counterparty); merchants (scores, stored history, deep links); analytics (rail comparison, daily and by-hour gross spread, provider uptime); alerts (rules in effect, deliveries, suppressions, failures); paper trading (runs, metrics, equity curve, cost breakdown, sensitivity, cycles, limitations); portfolio (capital, holdings, valuation source, realised results, costs); transactions (trial balance, reconciliation exceptions, trade cycles, journal); settings with cost profiles and cost simulator. Accessibility audited with axe in a real browser ([ADR 0013](docs/decisions/0013-chart-library-lightweight-charts.md), [0014](docs/decisions/0014-motion-polling-compression.md)) |
+| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0019, Telegram Bot API and Binance C2C order-history verification, phase plans and reports |
 
 ## Architecture
 
@@ -115,6 +116,10 @@ Key API settings:
 | `ALERT_QUIET_HOURS_START` / `_END`, `ALERT_DAILY_DIGEST_ENABLED` / `_HOUR`, `TELEGRAM_MAX_MESSAGES_PER_HOUR` | none, `false` / `8`, `20` | Quiet window (local time), daily digest, hourly cap. |
 | `PAPER_TRADING_ENABLED` / `PAPER_STRATEGY_KEY` / `PAPER_STRATEGY_VERSION` | `false` / empty / latest | Forward paper trading of one stored strategy on incoming snapshots (simulated only). On, it needs ingestion, a database and a key. |
 | `PAPER_SEED` / `PAPER_ASSUMPTIONS_FILE` / `SIMULATION_RETENTION_DAYS` | `1` / defaults / `180` | Seed and execution assumptions (TOML `[assumptions]`) of the paper run; retention of finished runs. |
+| `BINANCE_ACCOUNT_HISTORY_ENABLED` / `BINANCE_API_KEY` / `BINANCE_API_SECRET` | `false` / empty / empty | Signed, read-only order-history sync from the ledger CLI. On, it needs a key with **Enable Reading only**, IP-restricted (checked before every fetch). The API process never uses it. |
+| `BINANCE_RECV_WINDOW_MS` | `5000` | `recvWindow` of signed requests (1,000–60,000). |
+| `LEDGER_ENCRYPTION_KEYS` | empty | Comma-separated Fernet keys (`scripts.ledger key generate`); the first encrypts, all decrypt. Needed to import statements with personal fields. Set it for the CLI only, never for the API. |
+| `LEDGER_PERSONAL_DATA_RETENTION_DAYS` / `LEDGER_CONFIG_FILE` | `365` / empty | When `purge-personal` deletes encrypted personal fields; the ledger TOML whose `[reconciliation]` rules the API reports. |
 | `LIVE_TRADING_ENABLED`, `WITHDRAWALS_ENABLED`, `PAYMENT_AUTOMATION_ENABLED` | `false` | **Setting any to `true` aborts startup.** |
 
 The API validates configuration at startup and refuses unsafe combinations (mock or debug in production, wildcard CORS, non-Binance hosts, missing database in production, …).
@@ -185,6 +190,37 @@ uv run python -m scripts.simulation show <run id>
 uv run python -m scripts.simulation verify <run id>   # replays it and compares the hashes
 ```
 The Paper Trading page shows the runs. A forward run starts with the API when `PAPER_TRADING_ENABLED=true` and `PAPER_STRATEGY_KEY` are set (ingestion on).
+
+### Ledger, statements and reconciliation (real books)
+These are your real books, labelled `REAL`. Nothing here moves money. Keep your own configuration, statements and keys out of git: `services/api/ledger/` ignores everything except the `*.example.toml` files. Run in `services/api` after `alembic upgrade head`:
+
+```powershell
+uv run python -m scripts.ledger key generate                    # put the key in LEDGER_ENCRYPTION_KEYS (CLI env only) and back it up
+copy ledger\ledger.example.toml ledger\ledger.toml              # adapt accounts, rails and the statement column mapping
+uv run python -m scripts.ledger accounts import ledger/ledger.toml --by "Your Name"
+uv run python -m scripts.ledger entries post ledger/opening.toml --by "Your Name"     # opening balances (see opening.example.toml)
+uv run python -m scripts.ledger statement import ledger/statements/mtn-2026-12.csv --source mtn-momo --config ledger/ledger.toml --by "Your Name"
+uv run python -m scripts.ledger binance check-key               # needs BINANCE_ACCOUNT_HISTORY_ENABLED=true and the key
+uv run python -m scripts.ledger binance sync --days 30 --by "Your Name"
+uv run python -m scripts.ledger reconcile --config ledger/ledger.toml --by "Your Name"
+uv run python -m scripts.ledger report --config ledger/ledger.toml   # matches, open exceptions, explanations
+uv run python -m scripts.ledger explain <record id> --note "Own top-up" --reclassify-to equity:owner:ugx --by "Your Name"
+uv run python -m scripts.ledger cycle create 2026-12-25-a --entry binance:order:<n> --entry binance:order:<m> --description "MTN buy, Airtel sell" --by "Your Name"
+uv run python -m scripts.ledger trial-balance                   # zero per currency, always
+uv run python -m scripts.ledger purge-personal                  # after LEDGER_PERSONAL_DATA_RETENTION_DAYS
+```
+
+* **Corrections.** Entries never change: `entries reverse <key> --reason … --by …` posts the reversal, then you post the correct entry.
+* **Statement formats are not known yet.** The example mapping's column names are placeholders. Map the headers of your own export, and check the first import with `report` and `trial-balance`.
+* **Undocumented Binance semantics.** Maker orders are stored but not posted, and they appear as exceptions. Commissions carry a warning. See [docs/api/BINANCE_C2C_ORDER_HISTORY.md](docs/api/BINANCE_C2C_ORDER_HISTORY.md).
+* The Portfolio and Transactions pages show the result.
+
+### Backups and point-in-time restore
+Real books make backups mandatory before you rely on them.
+
+* **Neon.** Point-in-time restore is limited by your plan's restore window. Check that window in the Neon console, and confirm that it covers at least the time between your exports. Branching from a past point in time is the restore test: run it once and record it. The ledger needs no special handling: it is ordinary tables.
+* **Local export.** For an offline copy, run `pg_dump --format=custom --no-owner "$DIRECT_DATABASE_URL" > wilsoft-YYYYMMDD.dump`. Store it encrypted, outside the repository. Restore only into a scratch or `_test` database first.
+* **Keys.** `LEDGER_ENCRYPTION_KEYS` is not in the database. Without it, personal fields cannot be decrypted (the books stay intact). Back the keys up separately from the dumps.
 
 ## Docker
 
@@ -266,11 +302,16 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 | GET | `/api/v1/cost-profiles/simulation` | Costs of a route or a single tariff at given prices. Never returns a profit. |
 | GET | `/api/v1/merchants` | Counterparties in the newest snapshots with reliability score and grade (pseudonyms only) |
 | GET | `/api/v1/merchants/{advertiser_key}` | Stored observation history of one pseudonym (database; 503 without one) |
+| GET | `/api/v1/ledger/trial-balance` | Accounts with balances, and the sum per currency (zero when balanced). Real books; 503 without a database. |
+| GET | `/api/v1/ledger/entries?account=assets:mtn:ugx&limit=50` | Journal entries with their postings, newest first, optionally for one account |
+| GET | `/api/v1/ledger/cycles` | Trade cycles with their state, realised result, residual and costs |
+| GET | `/api/v1/reconciliation` | Matches, open exceptions and explanations under the configured rules (no personal data) |
+| GET | `/api/v1/portfolio` | Holdings, capital at the conservative bid with its price source, clearing, realised results, costs |
 
 Success: `{"data": …, "meta": {"request_id", "generated_at", "data_mode"}}`. Error: `{"error": {"code", "message", "request_id", "details"}}`. Decimals are strings. Every response has an `X-Request-ID`. Interactive docs: http://127.0.0.1:8000/docs (disabled in production).
 
 ## Current limitations
-* Read-only by design. Opportunities are analysis only; no accounting yet (see the roadmap). Telegram alerts are informational and outbound only, and no opportunity alert can go out until a route's tariffs are verified. Chart and analytics spreads are gross, before any cost.
+* Read-only by design. Opportunities are analysis only. The ledger reconciles nothing real yet: no Binance key and no statement samples exist, so the signed adapter is tested against mocked responses only and the statement mappings are placeholders. Telegram alerts are informational and outbound only, and no opportunity alert can go out until a route's tariffs are verified. Chart and analytics spreads are gross, before any cost.
 * Paper results rest on execution assumptions that are guesses until Phase 07 reconciliation, cover at most the 7 days of ad history, and model fills between snapshots instead of observing them. Past results do not predict future ones.
 * CoinGecko reference prices were deferred from Phase 04 and are not implemented.
 * No net profit is shown until every charge on a route is verified. The shipped tariffs are unverified, and 10 of 17 charges are not published in full by the provider. The Binance limit unit is still undocumented, so every opportunity carries a `LIMIT_UNIT_UNVERIFIED` warning (feasibility report §14).
@@ -294,6 +335,8 @@ Success: `{"data": …, "meta": {"request_id", "generated_at", "data_mode"}}`. E
 | `INGESTION_ENABLED=true requires …` at startup | Ingestion needs `DATABASE_URL` and an `ADVERTISER_PSEUDONYM_KEY` of at least 32 characters. |
 | Markets page shows "Ingestion is off" | Expected by default. See *Turn on ingestion* above. |
 | Snapshots show **Stale** / `DATA_STALE` alert | No successful cycle within `INGESTION_STALE_AFTER_SECONDS`. Check `/api/v1/ingestion/status` for the last error and the backoff delay. |
+| `binance check-key` reports a problem | The key has a permission besides reading, or no IP restriction. Edit it in the Binance app (Enable Reading only, restrict to your IP), then retry. |
+| `statement import` says personal fields need keys | Set `LEDGER_ENCRYPTION_KEYS` in the CLI environment (`scripts.ledger key generate`). |
 | Net profit is "withheld" | Expected until every charge is verified. Open Settings > Cost Profiles: it lists what blocks each route. |
 | `/api/v1/cost-profiles` returns 503 | No database, or migration `0004` is missing: `uv run alembic upgrade head`. |
 | Docker build fails pulling base images (EOF) | Registry/network issue. Retry later or configure a registry mirror. |

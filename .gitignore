@@ -34,3 +34,10 @@ Thumbs.db
 
 # Settlement profiles describe the operator's own accounts and are never committed (ADR 0012)
 services/api/cost_profiles/*.local.toml
+
+# The operator's real ledger configuration, entries and statement exports are never committed
+# (Phase 07): only the *.example.toml files are.
+services/api/ledger/*
+!services/api/ledger/*.example.toml
+*.statement.csv
+statements/

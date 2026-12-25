@@ -1002,3 +1002,185 @@ export interface PaperStatusView {
   assumptions: ExecutionAssumptions | null;
   source_data_mode: DataMode;
 }
+
+// --- Phase 07: ledger, reconciliation and portfolio (the operator's real books) ----------
+
+/** Real books: never simulated (PAPER) and never market data. */
+export type BooksMode = "REAL";
+export type AccountType = "ASSET" | "LIABILITY" | "EQUITY" | "INCOME" | "EXPENSE";
+export type AccountRole = "GENERAL" | "EXCHANGE" | "EXCHANGE_FEE" | "CLEARING" | "CONVERSION";
+export type EntrySource =
+  | "MANUAL"
+  | "OPENING"
+  | "BINANCE_ORDER"
+  | "STATEMENT_LINE"
+  | "RECLASSIFICATION"
+  | "REVERSAL";
+export type CycleState = "CLOSED" | "OPEN";
+export type SourceKind = "BINANCE_ORDER" | "STATEMENT_LINE";
+export type ReconciliationExceptionKind =
+  | "ORDER_WITHOUT_STATEMENT_LINE"
+  | "STATEMENT_LINE_WITHOUT_ORDER"
+  | "UNMAPPED_PAYMENT_METHOD"
+  | "ORDER_NOT_POSTED";
+export type ValuationState = "VALUED" | "UNKNOWN";
+
+export interface AccountView {
+  code: string;
+  name: string;
+  type: AccountType;
+  currency: string;
+  role: AccountRole;
+  rails: string[];
+  balance: string;
+  net: string;
+  postings: number;
+}
+
+export interface PostingView {
+  account: string;
+  currency: string;
+  amount: string;
+}
+
+export interface EntryView {
+  id: string;
+  key: string;
+  occurred_at: string;
+  recorded_at: string;
+  source: EntrySource;
+  description: string;
+  reverses: string | null;
+  reversed_by: string | null;
+  cycle: string | null;
+  created_by: string;
+  postings: PostingView[];
+}
+
+export interface EntryListView {
+  books: BooksMode;
+  total: number;
+  entries: EntryView[];
+}
+
+export interface CurrencyTotal {
+  currency: string;
+  total: string;
+  balanced: boolean;
+}
+
+export interface TrialBalanceView {
+  books: BooksMode;
+  balanced: boolean;
+  currencies: CurrencyTotal[];
+  accounts: AccountView[];
+}
+
+export interface AmountView {
+  currency: string;
+  amount: string;
+}
+
+export interface CycleView {
+  key: string;
+  description: string;
+  created_at: string;
+  state: CycleState;
+  entries: number;
+  realised: AmountView[];
+  residual: AmountView[];
+  costs: AmountView[];
+}
+
+export interface RecordView {
+  id: string;
+  kind: SourceKind;
+  occurred_at: string;
+  has_time: boolean;
+  account: string | null;
+  currency: string;
+  amount: string;
+  side: "BUY" | "SELL" | null;
+  status: string | null;
+  payment_method: string | null;
+  not_posted_reason: string | null;
+  entry_key: string | null;
+  warnings: string[];
+  has_personal_data: boolean;
+}
+
+export interface ReconciliationRules {
+  window_minutes: number;
+  timezone: string;
+}
+
+export interface ReconciliationView {
+  books: BooksMode;
+  rules: ReconciliationRules;
+  orders: number;
+  lines: number;
+  matched: number;
+  open: number;
+  explained: number;
+  unrecorded_matches: number;
+  clearing: AmountView[];
+  matches: { order: RecordView; line: RecordView; delta_seconds: number; matched_at: string }[];
+  open_items: { record: RecordView; kind: ReconciliationExceptionKind; detail: string | null }[];
+  explanations: {
+    record: RecordView;
+    note: string;
+    reclass_entry_key: string | null;
+    explained_at: string;
+    explained_by: string;
+  }[];
+}
+
+export interface BidQuote {
+  asset: string;
+  fiat: string;
+  price: string;
+  payment_method: string;
+  observed_at: string;
+  data_mode: DataMode;
+  visible_quantity: string;
+  rails_considered: number;
+}
+
+export interface HoldingView {
+  account: string;
+  name: string;
+  currency: string;
+  balance: string;
+  value: string | null;
+  value_state: ValuationState;
+  share: string | null;
+}
+
+export interface ValuationView {
+  asset: string;
+  fiat: string;
+  quantity: string;
+  state: ValuationState;
+  value: string | null;
+  quote: BidQuote | null;
+  exceeds_visible_depth: boolean;
+  reason: string | null;
+}
+
+export interface PortfolioView {
+  books: BooksMode;
+  as_of: string;
+  fiat: string;
+  valuation_policy: string;
+  holdings: HoldingView[];
+  valuations: ValuationView[];
+  capital: string | null;
+  capital_complete: boolean;
+  clearing: AmountView[];
+  realised: AmountView[];
+  closed_cycles: number;
+  open_cycles: number;
+  costs: AmountView[];
+  valuation_data_mode: DataMode | null;
+  limitations: string[];
+}

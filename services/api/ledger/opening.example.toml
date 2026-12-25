@@ -1,0 +1,34 @@
+# Opening balances. EXAMPLE with fictitious amounts: replace them with your own counted balances
+# on the day the books start. Each entry must balance per currency. Post with
+#   uv run python -m scripts.ledger entries post ledger/opening.toml --by "Your Name"
+
+[[entry]]
+key = "opening:2026-12-01"
+occurred_at = 2026-12-01T00:00:00+03:00
+description = "Opening balances counted on 2026-12-01 (EXAMPLE, fictitious)"
+source = "OPENING"
+
+[[entry.postings]]
+account = "assets:mtn:ugx"
+currency = "UGX"
+amount = "500000"
+
+[[entry.postings]]
+account = "assets:airtel:ugx"
+currency = "UGX"
+amount = "250000"
+
+[[entry.postings]]
+account = "equity:opening:ugx"
+currency = "UGX"
+amount = "-750000"
+
+[[entry.postings]]
+account = "assets:binance:usdt"
+currency = "USDT"
+amount = "100"
+
+[[entry.postings]]
+account = "equity:opening:usdt"
+currency = "USDT"
+amount = "-100"

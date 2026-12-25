@@ -11,7 +11,7 @@ Each phase starts only with explicit approval, ends with a report in `docs/phase
 | 4 | **Real-time intelligence dashboard** | Operator-grade market view | Live ad tables, spread charts (TradingView Lightweight Charts), filters by payment method and merchant quality, GSAP/Framer transitions, optional CoinGecko reference prices (moved from Phase 03) | Planned |
 | 5 | **Telegram opportunity notifications** | Timely alerts | Bot integration, alert rules, rate-limited delivery, alert audit log | Implemented |
 | 6 | **Paper trading and strategy backtesting** | Validate strategies without capital | Simulated execution against recorded snapshots, slippage and failure modelling, performance reports | Implemented ([report](docs/phases/PHASE_06_IMPLEMENTATION_REPORT.md); forward run of several days outstanding) |
-| 7 | **Portfolio management and double-entry accounting** | Trustworthy books | Accounts, double-entry ledger with invariants, reconciliation against Binance C2C history (signed, read-only key) and mobile-money statements | Planned |
+| 7 | **Portfolio management and double-entry accounting** | Trustworthy books | Accounts, double-entry ledger with invariants, reconciliation against Binance C2C history (signed, read-only key) and mobile-money statements | Implemented ([report](docs/phases/PHASE_07_IMPLEMENTATION_REPORT.md); live Binance sync and a month of real reconciliation outstanding: no key or statement samples yet) |
 | 8 | **AI-powered market intelligence** | Assisted analysis | Provider-agnostic AI service (Ollama first), market commentary and anomaly detection; never executes actions | Planned |
 | 9 | **Authorized merchant management and automation** | Merchant workflows | Only for verified merchant accounts with explicit permission: ad management with mandatory human confirmation; separate interface and security review | Planned |
 | 10 | **Multi-user SaaS commercialization** | Paid product | Authentication and authorization, tenancy, subscriptions, legal review of data-redistribution rights | Planned |
@@ -43,8 +43,9 @@ Each phase starts only with explicit approval, ends with a report in `docs/phase
 
 ## Cross-phase prerequisites
 * **Before Phase 02:** provision Neon (pooled and direct URLs); confirm the public Binance endpoints are reachable from the intended host.
-  * Neon: **done 2026-12-20** (Postgres only). Project `billowing-wind-85950469`, branch `production`; migrations `0001_initial_foundation` and `0002_market_data_ingestion` applied, then `0003_opportunity_engine` and `0004_verified_tariffs` on 2026-12-21, `0005_notification_deliveries` and `0006_paper_trading` on 2026-12-24; `/ready` reports the database `ok`. Neon Auth, AI Gateway, Functions and Realtime are not used (ADR 0006, phase plan).
+  * Neon: **done 2026-12-20** (Postgres only). Project `billowing-wind-85950469`, branch `production`; migrations `0001_initial_foundation` and `0002_market_data_ingestion` applied, then `0003_opportunity_engine` and `0004_verified_tariffs` on 2026-12-21, `0005_notification_deliveries` and `0006_paper_trading` on 2026-12-24 (`0007_ledger_accounting` not applied yet); `/ready` reports the database `ok`. Neon Auth, AI Gateway, Functions and Realtime are not used (ADR 0006, phase plan).
 * **Before Phase 02 stores history / before Phase 10:** resolve the Binance data-usage and redistribution terms.
   * Phase 02: still open. Interim mitigation in ADR 0008 (pseudonyms, 7/90-day retention, no redistribution). Must be resolved before Phase 10.
 * **Before Phase 07:** read-only, IP-restricted Binance API key.
+  * Phase 07: the code is built and tested against mocked responses; the key is still to be created (operator approval) and is needed for the live sync.
 * **Before any public exposure:** authentication (Phase 10) or an access-controlled tunnel.

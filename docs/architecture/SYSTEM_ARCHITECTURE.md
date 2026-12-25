@@ -1,4 +1,4 @@
-# System Architecture (Phase 03A)
+# System Architecture (Phase 07)
 
 ## 1. Shape: a modular monolith
 
@@ -13,13 +13,18 @@
    ├─ services/       provider registry, readiness, markets, health records,
    │                  ingestion/ (in-process scheduler, repository, read models),
    │                  costs/ (tariff store, imports, reviews, simulator),
-   │                  opportunities/ (engine, repository, views)
+   │                  opportunities/ (engine, repository, views),
+   │                  simulation/ (Phase 06), ledger/ (Phase 07: files,
+   │                  repository, sync, views)
    ├─ providers/      MarketDataProvider contract
    │    ├─ mock.py        deterministic simulation (explicit opt-in)
-   │    └─ binance/       public P2P Skill endpoints (read-only)
+   │    ├─ binance/       public P2P Skill endpoints (read-only)
+   │    └─ binance_account/  AccountHistoryProvider: two signed read-only
+   │                         GETs, loaded by the operator CLI only (ADR 0018)
    ├─ domain/         pure financial model: Decimal, Money, rates, directions,
    │                  tariffs, profitability gate, opportunity evaluation and
-   │                  lifecycle, merchant score
+   │                  lifecycle, merchant score, simulation, ledger,
+   │                  reconciliation, portfolio valuation
    └─ database/       SQLAlchemy 2 (sync engine, psycopg 3) + Alembic
           │
           ▼
@@ -56,7 +61,7 @@ There are no queues, caches, workers or separate services. Market-data ingestion
 | More exchanges (OKX, Bybit P2P, …) | New `MarketDataProvider` subclass + registry entry |
 | CoinGecko reference prices (deferred from Phase 04; reported as `DEFERRED` in `/system/info`) | A separate `ReferencePriceProvider` contract (not the P2P contract) |
 | AI providers | A service behind an interface in `services/`, gated by `AI_ENABLED` |
-| Mobile-money providers | Read-only statement/reconciliation adapters (Phase 07). No payment initiation without a new ADR and review. |
+| Mobile-money providers | Phase 07 imports operator-exported statements through mapped CSV files (formats UNKNOWN until samples exist). A documented read-only API would be a new `AccountHistoryProvider`-style contract. No payment initiation without a new ADR and review. |
 
 ## 5. Data freshness model
 
@@ -189,6 +194,28 @@ IngestionService ──cycle──▶ PaperTradingService ──▶ Simulator (d
 * Control is the operator CLI and configuration; the API stays GET-only (`/simulation/*`) ([ADR 0017](../decisions/0017-simulation-control-surface.md)). No simulation module imports a provider or an HTTP client (tested).
 * The paper runner writes on the ingestion flush schedule. A restart closes the previous run as `STOPPED` and starts a new one.
 
+## 6e. Ledger, reconciliation and portfolio (Phase 07)
+
+```text
+operator CLI (scripts.ledger) ─┬─ binance check-key / sync ──▶ BinanceAccountHistory ──signed GET──▶ Binance SAPI
+                               │        (key checked before every fetch: read-only, IP-restricted)
+                               ├─ statement import (mapped CSV) ──▶ parse_statement (strict)
+                               ├─ accounts / entries / cycle / explain / reverse
+                               ▼
+                     LedgerRepository ──▶ ledger_accounts · journal_entries · postings (append-only,
+                          │                balanced per currency at commit) · source_records ·
+                          │                source_record_personal (Fernet) · reconciliation_*
+                          ▼
+API (GET only): /ledger/trial-balance · /ledger/entries · /ledger/cycles · /reconciliation · /portfolio
+```
+
+* **One rule per source.** Each Binance order or statement line becomes exactly one entry, under a stable key, so a repeated fetch or import creates nothing ([ADR 0018](../decisions/0018-signed-read-only-account-history-and-ledger.md)).
+  * The fiat side of an order waits in a clearing account until a statement line moves it.
+  * Reconciliation pairs orders with lines (exact amount, opposite direction, rail, time window) and lists everything else as an exception.
+* **Signed requests run in the CLI process only.** The API process never imports `providers.binance_account` (tested). It holds no encryption key, so it can never return a personal field.
+* **The portfolio** values holdings at the conservative bid of the running ingestion service's latest live snapshots ([ADR 0019](../decisions/0019-portfolio-valuation-conservative-bid.md)). Without them the value is `UNKNOWN`. Every ledger response is labelled `books: REAL`. The `PAPER` tables are separate.
+* **Writes take a transaction-level advisory lock**, so two CLI runs cannot interleave.
+
 ## 7. Frontend
 
 * App Router with `cacheComponents` enabled. Pages are static shells, and live system data is fetched client-side from the API (`lib/api/client.ts`) with timeouts and abort handling.
@@ -200,6 +227,7 @@ IngestionService ──cycle──▶ PaperTradingService ──▶ Simulator (d
 * **Phase 04.** Markets adds filters and sorting on the ad tables (in the browser, on the current snapshot), merchant grades (`/merchants`, every 5 min) and history charts (`/markets/history/aggregate`, every 60 s, six ranges from 6 h to 90 d) with a stale marker and a data table. Opportunities adds an Active / Recent toggle and a detail drawer with a freshness countdown and links to the underlying snapshot (`/markets#slice-<method>`) and counterparty (`/merchants#<pseudonym>`). `/analytics` polls `/analytics/summary` every 5 min. Charts use Lightweight Charts behind `lib/charts/adapter.ts`, the only place a decimal string becomes a number ([ADR 0013](../decisions/0013-chart-library-lightweight-charts.md)).
 * **Phase 05.** `/alerts` polls `/notifications/status`, `/notifications/deliveries` and `/alerts?state=all` every 30 s: rules in effect, delivery counters, every decision with its reason, and provider alerts.
 * **Phase 06.** `/paper-trading` polls `/simulation/paper` and `/simulation/runs` every 60 s and loads the picked run (refreshed while it runs): metrics, equity curve, cost breakdown, assumptions, sensitivity, cycles and limitations, all labelled `PAPER`.
+* **Phase 07.** `/portfolio` polls `/portfolio` every 60 s: capital (or *Incomplete*), holdings with shares, the valuation with its price source and depth warning, clearing, realised results and costs. `/transactions` (every 60 s) shows the trial balance, open reconciliation exceptions, trade cycles and the journal with an account filter. Both are labelled *Real books*, and neither shows personal data.
 * Planned sections render an explicit "Planned · Phase N" page with no data.
 
 ## 8. Runtime and deployment (current)

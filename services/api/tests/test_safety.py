@@ -1,4 +1,4 @@
-"""Guards that the platform has no financial mutation capability (Phases 01-03A)."""
+"""Guards that the platform has no financial mutation capability (Phases 01-07)."""
 
 from __future__ import annotations
 
@@ -41,15 +41,96 @@ def test_provider_contract_has_no_mutation_methods() -> None:
     assert not [m for m in methods if mutation.search(m)]
 
 
-def test_provider_code_never_calls_signed_or_write_endpoints() -> None:
+def test_market_data_providers_never_call_signed_or_write_endpoints() -> None:
     from app.providers.binance import client
 
     paths = [v for k, v in vars(client).items() if k.startswith("PATH_")]
     assert paths
     assert all(p.startswith("/bapi/c2c/v1/public/c2c/agent/") for p in paths)
 
-    source = "\n".join(p.read_text(encoding="utf-8") for p in (APP_DIR / "providers").rglob("*.py"))
+    signed = APP_DIR / "providers" / "binance_account"
+    source = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in (APP_DIR / "providers").rglob("*.py")
+        if signed not in p.parents
+    )
     for forbidden in (".post(", ".put(", ".patch(", ".delete(", "hmac", "X-MBX-APIKEY"):
+        assert forbidden not in source, forbidden
+
+
+def test_signing_happens_in_the_account_history_module_only() -> None:
+    """Phase 07 (ADR 0018, AGENTS.md §3 as amended): one module signs, nothing else does."""
+
+    signed = APP_DIR / "providers" / "binance_account"
+    # Advertiser pseudonyms (Phase 02, ADR 0008) are a keyed HMAC, not a request signature.
+    pseudonyms = APP_DIR / "domain" / "ingestion.py"
+    offenders = [
+        str(path.relative_to(APP_DIR))
+        for path in APP_DIR.rglob("*.py")
+        if signed not in path.parents
+        and re.search(
+            r"X-MBX-APIKEY|signature=" + ("" if path == pseudonyms else r"|\bhmac\b"),
+            path.read_text(encoding="utf-8"),
+        )
+    ]
+    assert offenders == []
+
+
+def test_the_signed_client_reads_two_documented_paths_with_get_only() -> None:
+    from app.providers.binance_account import client
+
+    paths = {v for k, v in vars(client).items() if k.startswith("PATH_")}
+    assert paths == {
+        "/sapi/v1/c2c/orderMatch/listUserOrderHistory",
+        "/sapi/v1/account/apiRestrictions",
+    }
+    assert paths == client.SIGNED_PATHS
+    source = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in (APP_DIR / "providers" / "binance_account").rglob("*.py")
+    )
+    for forbidden in (".post(", ".put(", ".patch(", ".delete(", ".request(", ".stream("):
+        assert forbidden not in source, forbidden
+    assert not re.search(r"(?<![\w])method\s*=", source)
+    # The httpx client is used in one place, with GET.
+    client_source = (APP_DIR / "providers" / "binance_account" / "client.py").read_text("utf-8")
+    assert client_source.count("self._client.") - client_source.count("self._client.aclose") == 1
+    assert client_source.count("await self._client.get(") == 1
+
+
+def test_the_api_process_never_loads_the_signed_client() -> None:
+    """Keys stay out of the API: only the operator CLI builds the signed client."""
+
+    signed = APP_DIR / "providers" / "binance_account"
+    importers = [
+        str(path.relative_to(APP_DIR))
+        for path in APP_DIR.rglob("*.py")
+        if signed not in path.parents
+        and "providers.binance_account" in path.read_text(encoding="utf-8")
+    ]
+    assert importers == []
+
+
+def test_account_history_contract_has_no_mutation_methods() -> None:
+    from app.providers.account_history import AccountHistoryProvider
+
+    methods = {
+        name for name, _ in inspect.getmembers(AccountHistoryProvider, inspect.isfunction)
+    } | set(AccountHistoryProvider.__abstractmethods__)
+    mutation = re.compile(
+        r"(place|create|cancel|release|withdraw|transfer|post|update|confirm|pay)"
+    )
+    assert not [m for m in methods if mutation.search(m)]
+
+
+def test_ledger_code_cannot_reach_a_market_data_provider() -> None:
+    files = [
+        APP_DIR / "domain" / n for n in ("ledger.py", "ledger_sources.py", "reconciliation.py")
+    ]
+    files += [APP_DIR / "domain" / "portfolio.py"]
+    files += (APP_DIR / "services" / "ledger").rglob("*.py")
+    source = "\n".join(p.read_text(encoding="utf-8") for p in files)
+    for forbidden in ("import httpx", "from httpx", "get_advertisements", ".post(", ".put("):
         assert forbidden not in source, forbidden
 
 

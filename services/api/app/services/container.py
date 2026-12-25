@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 
 from app.core.config import Settings
 from app.database.session import Database
+from app.domain.reconciliation import ReconciliationRules
 from app.services.costs.repository import CostRepository
 from app.services.costs.service import CostService
 from app.services.health_records import make_health_recorder
 from app.services.ingestion.repository import IngestionRepository
 from app.services.ingestion.service import IngestionService, build_ingestion_service
+from app.services.ledger.files import LedgerFileError, load_ledger_config
+from app.services.ledger.repository import LedgerRepository
 from app.services.markets import MarketService
 from app.services.notifications.channel import TelegramChannel
 from app.services.notifications.repository import NotificationRepository
@@ -39,6 +42,10 @@ class AppContainer:
     simulation_repository: SimulationRepository | None
     #: Forward paper trading (Phase 06): simulated only, never an order.
     paper: PaperTradingService
+    #: The operator's real books (Phase 07). Read only here: the API holds no encryption key and
+    #: no exchange key; writes come from the operator CLI.
+    ledger_repository: LedgerRepository | None = None
+    reconciliation_rules: ReconciliationRules = field(default_factory=ReconciliationRules)
     #: Outbound client for the alert channel (separate from the market-data providers).
     alert_client: httpx.AsyncClient | None = None
 
@@ -108,6 +115,8 @@ def build_container(
     simulation_repository = SimulationRepository(db) if db is not None else None
     paper = build_paper_service(settings, ingestion, costs, simulation_repository)
     return AppContainer(
+        ledger_repository=LedgerRepository(db) if db is not None else None,
+        reconciliation_rules=reconciliation_rules(settings),
         settings=settings,
         db=db,
         registry=registry,
@@ -122,3 +131,18 @@ def build_container(
         paper=paper,
         alert_client=alert_client,
     )
+
+
+def reconciliation_rules(settings: Settings) -> ReconciliationRules:
+    """The [reconciliation] rules of LEDGER_CONFIG_FILE; the defaults without one.
+
+    Fails closed: a configured file that cannot be read stops startup instead of silently
+    reporting open items under other rules.
+    """
+
+    if settings.ledger_config_file is None:
+        return ReconciliationRules(timezone=settings.app_timezone)
+    try:
+        return load_ledger_config(settings.ledger_config_file).reconciliation
+    except LedgerFileError as exc:
+        raise ValueError(f"LEDGER_CONFIG_FILE: {exc}") from exc

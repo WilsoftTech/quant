@@ -9,6 +9,8 @@ import type {
   CostSimulationInput,
   CostSimulationView,
   CycleListView,
+  CycleView,
+  EntryListView,
   DeliveryStatus,
   DeliveryView,
   HistoryBucket,
@@ -20,9 +22,11 @@ import type {
   OpportunityEngineStatus,
   OpportunityView,
   PaperStatusView,
+  PortfolioView,
   ProviderHealth,
   ProviderSummary,
   ReadinessReport,
+  ReconciliationView,
   RunDetailView,
   RunListKind,
   RunSummaryView,
@@ -30,6 +34,7 @@ import type {
   SupportedMarket,
   SystemInfo,
   TariffDetail,
+  TrialBalanceView,
 } from "@/types/api";
 
 export type ApiErrorKind = "network" | "timeout" | "http" | "invalid_response";
@@ -192,6 +197,17 @@ export function createApiClient(baseUrl: string = publicConfig.apiBaseUrl, fetch
       get<ApiEnvelope<RunSummaryView[]>>(`/simulation/runs?kind=${kind}`, options),
     simulationRun: (id: string, options?: RequestOptions) =>
       get<ApiEnvelope<RunDetailView>>(`/simulation/runs/${encodeURIComponent(id)}`, options),
+    trialBalance: (options?: RequestOptions) =>
+      get<ApiEnvelope<TrialBalanceView>>("/ledger/trial-balance", options),
+    ledgerEntries: (account: string | null = null, limit = 100, options?: RequestOptions) =>
+      get<ApiEnvelope<EntryListView>>(
+        `/ledger/entries?${new URLSearchParams({ limit: String(limit), ...(account ? { account } : {}) })}`,
+        options,
+      ),
+    ledgerCycles: (options?: RequestOptions) => get<ApiEnvelope<CycleView[]>>("/ledger/cycles", options),
+    reconciliation: (options?: RequestOptions) =>
+      get<ApiEnvelope<ReconciliationView>>("/reconciliation", options),
+    portfolio: (options?: RequestOptions) => get<ApiEnvelope<PortfolioView>>("/portfolio", options),
     simulationCycles: (id: string, limit = 200, options?: RequestOptions) =>
       get<ApiEnvelope<CycleListView>>(
         `/simulation/runs/${encodeURIComponent(id)}/cycles?limit=${limit}`,

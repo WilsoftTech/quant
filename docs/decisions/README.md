@@ -19,5 +19,7 @@
 | [0015](0015-telegram-alert-delivery.md) | Telegram alert delivery, the first outbound write to a third party | Accepted |
 | [0016](0016-simulation-execution-assumptions.md) | Deterministic simulation with execution assumptions as recorded parameters | Accepted |
 | [0017](0017-simulation-control-surface.md) | Simulation control surface: operator CLI and configuration, read-only API | Accepted |
+| [0018](0018-signed-read-only-account-history-and-ledger.md) | Signed read-only account history, a double-entry ledger, and encrypted personal fields | Accepted |
+| [0019](0019-portfolio-valuation-conservative-bid.md) | Portfolio valuation at the conservative bid | Accepted |
 
 New ADRs follow the same structure: Context → Decision → Consequences → Revisit when. Number them sequentially and never rewrite an accepted ADR; supersede it with a new one.

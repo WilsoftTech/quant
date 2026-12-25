@@ -211,6 +211,32 @@ Migration `0006_paper_trading` (reversible). Design: [ADR 0016](../decisions/001
 
 **Retention:** finished runs and their trades, 180 days after they finished (`SIMULATION_RETENTION_DAYS`, purged at most hourly while paper trading runs). Strategies are kept.
 
+## Tables: Phase 07 (ledger, sources, reconciliation)
+
+Migration `0007_ledger_accounting` (reversible). Design: [ADR 0018](../decisions/0018-signed-read-only-account-history-and-ledger.md). These are the operator's **real** books, kept apart from the `PAPER` tables. Ledger amounts are `NUMERIC(38,18)` and signed (debit positive), so UGX and USDT share one column type.
+
+The following tables are **append-only** (the `reject_history_change` trigger of `0004`):
+* `ledger_accounts`, `journal_entries`, `postings`
+* `trade_cycles`, `trade_cycle_entries`
+* `statement_imports`, `source_records`
+* `reconciliation_matches`, `reconciliation_explanations`
+
+Every foreign key is `RESTRICT`.
+
+| Table | Holds | Key columns and constraints |
+|---|---|---|
+| `ledger_accounts` | Chart of accounts | `code` unique (`assets:mtn:ugx`); `name`; `account_type` (`ASSET`, `LIABILITY`, `EQUITY`, `INCOME`, `EXPENSE`); `currency`; `role` (`GENERAL`, `EXCHANGE`, `EXCHANGE_FEE`, `CLEARING`, `CONVERSION`), with at most one non-`GENERAL` account per role and currency (partial unique index); `rails` (the payment-method identifiers this account pays and receives with); `content_sha256`; who and when. `UNIQUE(id, currency)` backs the postings' composite key |
+| `journal_entries` | One immutable entry | `public_id` (uuid) and `entry_key` unique; `content_sha256`; `source` (`MANUAL`, `OPENING`, `BINANCE_ORDER`, `STATEMENT_LINE`, `RECLASSIFICATION`, `REVERSAL`); `occurred_at`, `recorded_at`; `description`; `reverses_id` (unique, not self; set exactly for `REVERSAL`; a trigger refuses the reversal of a reversal); `created_by`. Index on `(occurred_at, id)` |
+| `postings` | The lines of an entry | `(entry_id, line)` unique; `amount` non-zero; FK `(account_id, currency)` → `ledger_accounts(id, currency)`, so a posting is always in its account's currency. **Deferred constraint trigger** `check_entry_balanced`: at commit, each entry has at least two postings and sums to zero per currency. Index on `account_id` |
+| `trade_cycles`, `trade_cycle_entries` | A real buy-and-sell cycle and the entries it groups | `cycle_key` unique; an entry belongs to at most one cycle (`UNIQUE(entry_id)`) |
+| `statement_imports` | One imported statement file | `public_id`; `source_key`; account; `file_sha256` and `mapping_sha256`, with `UNIQUE(source_key, file_sha256)` (re-importing a file stores nothing); rows read and records created; who and when |
+| `source_records` | One Binance order or statement line, without personal data | `public_id` and `record_key` unique (`binance:order:{n}`, `statement:{source}:{40 hex}`); `kind`; `content_sha256` (a changed order is a conflict, never an update); import (lines only); account; `occurred_at` and `has_time` (false for date-only statements); `currency`, `amount` (orders positive, lines signed); `side`, `status`, `payment_method`; `not_posted_reason` (CHECK: set exactly when no entry exists); `details` (jsonb); `entry_id` unique |
+| `source_record_personal` | Encrypted personal fields of a statement line | `record_id` (PK, FK); `memo_enc`, `counterparty_enc` (`bytea`, Fernet tokens; at least one set); `created_at`. **The only ledger table rows may be deleted from:** `purge-personal` removes rows older than `LEDGER_PERSONAL_DATA_RETENTION_DAYS` (365 by default) |
+| `reconciliation_matches` | One order matched to one statement line | Both records unique (one-to-one); `delta_seconds`; the `rules` used (jsonb); who and when |
+| `reconciliation_explanations` | The operator's note closing an exception | `record_id` unique; `note`; optional `reclass_entry_id` (unique); who and when |
+
+**Retention:** the books are kept. Personal fields are deleted after their retention period. Binance counterparty nicknames are never stored.
+
 ## Financial column types
 
 `app/database/types.py`. Floating-point column types are never used for money.
@@ -224,7 +250,7 @@ Migration `0006_paper_trading` (reversible). Design: [ADR 0016](../decisions/001
 
 ## Deliberately not modelled yet
 
-Stored merchant scores (computed on read, ADR 0011), real (non-paper) ledgers, accounts and portfolios (Phase 07), users and subscriptions (Phase 10). Each arrives with its own migration when its phase starts.
+Stored merchant scores (computed on read, ADR 0011), lot-level cost basis (ADR 0019), users and subscriptions (Phase 10). Each arrives with its own migration when its phase starts.
 
 ## Environments and isolation
 
@@ -233,4 +259,4 @@ Stored merchant scores (computed on read, ADR 0011), real (non-paper) ledgers, a
 | Local development | Docker `db` service → `wilsoft_quant` |
 | Automated tests | `wilsoft_quant_test` (created by `infra/postgres/init`). Tests refuse any database whose name does not end in `_test`. |
 | CI | Throwaway Postgres service container `wilsoft_quant_test` |
-| Neon (production branch) | Project `billowing-wind-85950469`, branch `production`, provisioned 2026-12-20. Pooled URL → `DATABASE_URL`, direct URL → `DIRECT_DATABASE_URL` (migrations). Migrated to `0003_opportunity_engine` on 2026-12-21, and to `0006_paper_trading` (through `0005`) on 2026-12-24 (`alembic check`: no drift). |
+| Neon (production branch) | Project `billowing-wind-85950469`, branch `production`, provisioned 2026-12-20. Pooled URL → `DATABASE_URL`, direct URL → `DIRECT_DATABASE_URL` (migrations). Migrated to `0003_opportunity_engine` on 2026-12-21, and to `0006_paper_trading` (through `0005`) on 2026-12-24 (`alembic check`: no drift). `0007_ledger_accounting` is **not applied** to Neon yet (needs approval). |

@@ -36,6 +36,13 @@ from app.schemas.ingestion import (
     LatestSnapshot,
     MarketHistory,
 )
+from app.schemas.ledger import (
+    CycleView,
+    EntryListView,
+    PortfolioView,
+    ReconciliationView,
+    TrialBalanceView,
+)
 from app.schemas.markets import SupportedMarket
 from app.schemas.notifications import (
     DeliveryView,
@@ -67,6 +74,14 @@ from app.services.ingestion.views import (
     history_point_view,
     ingestion_status,
     latest_snapshots,
+)
+from app.services.ledger.repository import LedgerRepository
+from app.services.ledger.views import (
+    cycle_view,
+    entry_list,
+    portfolio_view,
+    reconciliation_view,
+    trial_balance_view,
 )
 from app.services.notifications.repository import NotificationRepository
 from app.services.opportunities.repository import OpportunityRepository
@@ -752,3 +767,108 @@ async def get_run_cycles(
     trades += container.paper.unwritten(run_id)
     view = CycleListView(run_id=run_id, total=len(trades), cycles=trades[-limit:])
     return envelope(view, data_mode=run.source_data_mode)
+
+
+# --- Phase 07: ledger, reconciliation and portfolio (the operator's real books) ------------
+
+AccountCode = Annotated[
+    str | None,
+    Query(max_length=200, pattern=r"^[a-z][a-z0-9_-]{0,31}(:[a-z0-9][a-z0-9_-]{0,31}){1,5}$"),
+]
+
+
+def _ledger(container: Container) -> LedgerRepository:
+    if container.ledger_repository is None:
+        raise AppError(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Ledger storage is not configured (DATABASE_URL is not set).",
+            status_code=503,
+        )
+    return container.ledger_repository
+
+
+@router.get(
+    "/ledger/trial-balance",
+    response_model=ApiResponse[TrialBalanceView],
+    tags=["ledger"],
+    summary="Every account with its balance, and the sum of postings per currency (always 0)",
+    responses=_STORAGE_ERRORS,
+)
+async def get_trial_balance(container: Container) -> ApiResponse[TrialBalanceView]:
+    ledger = _ledger(container)
+    totals = await _read(ledger.trial_balance)
+    balances = await _read(ledger.balances)
+    return envelope(trial_balance_view(totals, balances))
+
+
+@router.get(
+    "/ledger/entries",
+    response_model=ApiResponse[EntryListView],
+    tags=["ledger"],
+    summary="Journal entries with their postings, newest first",
+    responses=_STORAGE_ERRORS,
+)
+async def list_entries(
+    container: Container,
+    account: AccountCode = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> ApiResponse[EntryListView]:
+    ledger = _ledger(container)
+    entries = await _read(lambda: ledger.entries(limit=limit, account=account))
+    total = await _read(ledger.entry_count)
+    return envelope(entry_list(entries, total))
+
+
+@router.get(
+    "/ledger/cycles",
+    response_model=ApiResponse[list[CycleView]],
+    tags=["ledger"],
+    summary="Trade cycles and their realised result (closed cycles only)",
+    responses=_STORAGE_ERRORS,
+)
+async def list_cycles(container: Container) -> ApiResponse[list[CycleView]]:
+    ledger = _ledger(container)
+    cycles = await _read(ledger.cycles)
+    return envelope([cycle_view(*c) for c in cycles])
+
+
+@router.get(
+    "/reconciliation",
+    response_model=ApiResponse[ReconciliationView],
+    tags=["ledger"],
+    summary="Binance orders against statement lines: matches, open exceptions, explanations",
+    responses=_STORAGE_ERRORS,
+)
+async def get_reconciliation(container: Container) -> ApiResponse[ReconciliationView]:
+    ledger = _ledger(container)
+    rules = container.reconciliation_rules
+    report = await _read(lambda: ledger.report(rules))
+    return envelope(reconciliation_view(report, rules))
+
+
+@router.get(
+    "/portfolio",
+    response_model=ApiResponse[PortfolioView],
+    tags=["ledger"],
+    summary="Balances, capital allocation and realised results; USDT at the conservative bid",
+    responses=_STORAGE_ERRORS,
+)
+async def get_portfolio(container: Container) -> ApiResponse[PortfolioView]:
+    ledger = _ledger(container)
+    balances = await _read(ledger.balances)
+    cycles = await _read(ledger.cycles)
+    ingestion = container.ingestion
+    snapshots = (
+        [s.last_ok for s in ingestion.latest() if s.last_ok is not None]
+        if ingestion.config.enabled
+        else []
+    )
+    view = portfolio_view(
+        balances=balances,
+        cycles=[c[3] for c in cycles],
+        snapshots=snapshots,
+        fiat=container.settings.default_fiat,
+        now=ingestion.now(),
+        stale_after_seconds=container.settings.ingestion_stale_after,
+    )
+    return envelope(view, data_mode=view.valuation_data_mode)

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Planned, not approved.** |
+| Status | **Approved by the operator on 2026-12-25 and implemented** ([report](PHASE_07_IMPLEMENTATION_REPORT.md)). |
 | Depends on | Phase 03 (cost model); benefits from Phase 06 (strategy context) |
 | UI sections | `/portfolio`, `/transactions` (currently "Planned · Phase 07") |
 | Ends with | `docs/phases/PHASE_07_IMPLEMENTATION_REPORT.md` |

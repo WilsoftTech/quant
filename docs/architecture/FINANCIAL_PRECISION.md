@@ -145,3 +145,31 @@ Inputs are already whole fiat minor units, so sums are exact. Only ratios and av
 * Sensitivity scenarios report the same metrics, each with the hash of its assumptions and results.
 * Draws are 9-digit decimals from SHA-512 (no floats, no global random state).
 * Partial-fill sizes are `min ratio + (1 − min ratio) × draw` of the planned quantity, ↓ to the venue scale.
+
+## 11. Ledger and portfolio (Phase 07)
+
+Code: `app/domain/ledger.py`, `app/domain/ledger_sources.py`, `app/domain/portfolio.py`. Design: [ADR 0018](../decisions/0018-signed-read-only-account-history-and-ledger.md), [ADR 0019](../decisions/0019-portfolio-valuation-conservative-bid.md). These are the operator's real books, labelled `REAL`.
+
+* **Amounts.** Every posting is signed (debit positive), non-zero, with at most 18 fractional digits and below 10²⁰ in absolute value. Stored as `NUMERIC(38,18)`. UGX amounts arrive in whole shillings and USDT amounts at Binance's scale, so nothing is rounded on the way in.
+* **Exact arithmetic.** Ledger amounts can have 38 digits, more than `financial_context()` holds (34). Ledger sums therefore run in `ledger_context()`: 80 digits with `Inexact` trapped, so a sum is exact or raises. Signs are flipped with `copy_negate()` and magnitudes taken with `copy_abs()`, because unary minus and `abs()` round to the current context, which is 28 digits by default. A test checks a 38-digit order through its entry, its reversal and the sums.
+* **Balance.** An entry sums to zero **per currency**. A currency exchange uses one conversion (trading) account per currency, so no exchange rate is ever applied inside an entry. The database repeats the check at commit.
+* **Posting rules** (one per source, fixed):
+
+  | Source | Postings |
+  |---|---|
+  | Binance BUY (taker, completed) | exchange wallet +q · asset conversion −q · fiat conversion +f · P2P clearing −f |
+  | Binance SELL | the same with opposite signs |
+  | Commission c (in the asset) | exchange fee expense +c · exchange wallet −c |
+  | Statement line a (signed, money in positive) | rail account +a · P2P clearing −a |
+  | Statement fee e | fee expense +e · rail account −e |
+  | Reversal | every posting of the original with its sign flipped |
+
+  `q` is `amount`, `f` is `totalPrice`, `c` is `commission`, exactly as Binance sends them. Maker orders are not posted (`MAKER_SIDE_UNVERIFIED`).
+* **Clearing.** The clearing balance is the fiat of orders not yet matched by a statement line. It is zero when everything is reconciled.
+* **Realised result of a cycle.** Per currency, the result is minus the sum of the cycle's postings on conversion, income and expense accounts. A cycle is `CLOSED` when that sum is zero in every asset (non-fiat) currency, meaning every unit bought was sold, fees included. Only closed cycles report a realised figure. It is exact: no rounding.
+* **Valuation** (ADR 0019): `value = quantity × conservative bid`, computed in `financial_context()` and rounded **down** to the fiat's minor units (`RECEIVE`). There is no value without a fresh `LIVE` price. Capital is the exact sum of the values, reported only when every holding is valued.
+* **Shares** are `value / capital`, half-even to 10 digits. They are display only and never summed back.
+* **Statement parsing:**
+  * plain decimals only, with an optional thousands separator and parentheses for negatives;
+  * exponents, currency symbols and floats are refused, and so is an amount beyond the ledger's scale;
+  * a debit column is read as money out, whatever its sign.

@@ -53,7 +53,7 @@ The category 2 endpoints live under a `/bapi/` path, like internal website endpo
 | Pagination / richer ad search | **REQUIRES_AUTHENTICATION** | `POST /sapi/v1/c2c/agent/ads/search` | Has `page`, `rows`, `transAmount`, `countries`, `publisherType`. Not tested. |
 | Merchant profile (lifetime orders, avg. release/pay time) | **REQUIRES_AUTHENTICATION** | `GET /sapi/v1/c2c/agent/merchant/getAdDetails` | Not tested. |
 | Supported fiat list | **REQUIRES_AUTHENTICATION** | `POST /sapi/v1/c2c/agent/fiatCurrency/list` | Not tested. |
-| Personal C2C trade history | **REQUIRES_AUTHENTICATION** | `GET /sapi/v1/c2c/orderMatch/listUserOrderHistory` | Formally documented. Weight 1 (IP). Max 30-day window, last 6 months only. Not tested (no key). |
+| Personal C2C trade history | **REQUIRES_AUTHENTICATION** | `GET /sapi/v1/c2c/orderMatch/listUserOrderHistory` | Formally documented. Weight 1 (IP). Max 30-day window, last 6 months only. Phase 07: adapter built against mocked HTTP ([BINANCE_C2C_ORDER_HISTORY.md](BINANCE_C2C_ORDER_HISTORY.md)); not tested live (no key). |
 | Ad publish / update / status | **REQUIRES_MERCHANT_APPROVAL** | `/sapi/v1/c2c/agent/ads/{post,update,updateStatus}` | Write operations. Out of scope; never enabled. |
 | Order placement, mark paid, release coins | **UNSUPPORTED** | — | The Skill states it "does NOT support automated order placement". |
 | Rate limits (public endpoints) | **UNKNOWN** | — | Not documented. No rate-limit headers in responses. |
@@ -232,3 +232,16 @@ No documented example pairs limit values with a price, so the documentation cann
 **How the engine copes:** limits are used as asset limits, but never alone. The ad's available quantity, the rail limits and the capital ceiling also bound the size. Every opportunity carries `limits_verified: false` and the `LIMIT_UNIT_UNVERIFIED` warning in the API and the UI. If Binance ever documents the fields as fiat, the adapter only has to set `limit_unit = FIAT`; the evaluator already divides fiat limits by the ad's price (tested).
 
 **Next evidence to collect:** a manual check of a few ads in the Binance UI (limit shown in UGX against `minTransAmount × price`), recorded with the date and ad numbers. This is not automated, because the UI is not an integration surface.
+
+## 15. Phase 07 update: account history (2026-12-25)
+* The operator approved signed, read-only GET requests for account history (AGENTS.md §3, [ADR 0018](../decisions/0018-signed-read-only-account-history-and-ledger.md)). Two documented endpoints are integrated, both against mocked HTTP only:
+  * `GET /sapi/v1/c2c/orderMatch/listUserOrderHistory`
+  * `GET /sapi/v1/account/apiRestrictions`, which checks the key before every fetch.
+* Their parameters, response fields, signing rules, error codes and gaps are recorded in [BINANCE_C2C_ORDER_HISTORY.md](BINANCE_C2C_ORDER_HISTORY.md). The following are **UNKNOWN** and handled conservatively:
+  * the maker side of `tradeType`;
+  * the commission basis of `amount`;
+  * the timestamp units of the query;
+  * the C2C page's silence on signing.
+* Question 5 of §10 (`ads/search` with a read-only key) is still open. Phase 07 does not use `ads/search`.
+* Live status: **not tested.** No API key exists yet.
+

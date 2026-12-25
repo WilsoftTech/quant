@@ -1,0 +1,162 @@
+# Wilsoft Quant ledger configuration (Phase 07, docs/decisions/0018, 0019).
+#
+# EXAMPLE. Copy it (e.g. to ledger/ledger.toml, which git ignores) and adapt it. Accounts are
+# immutable once imported: change a definition by adding an account with a new code.
+#
+# The [[statement_source]] column names below are PLACEHOLDERS. The real export formats of
+# MTN MoMo, Airtel Money and the banks are UNKNOWN until the operator provides samples: map the
+# header names of your own export file.
+
+# --- Chart of accounts ---------------------------------------------------------------------
+# role: EXCHANGE (Binance wallet), EXCHANGE_FEE (Binance commission), CLEARING (P2P fiat not yet
+# matched to a statement line), CONVERSION (one per currency: the currency-trading accounts).
+# rails: Binance payment-method identifiers whose fiat legs settle through the account.
+
+[[account]]
+code = "assets:binance:usdt"
+name = "Binance funding wallet (USDT)"
+type = "ASSET"
+currency = "USDT"
+role = "EXCHANGE"
+
+[[account]]
+code = "assets:mtn:ugx"
+name = "MTN MoMo wallet"
+type = "ASSET"
+currency = "UGX"
+rails = ["MTNMobileMoney"]
+
+[[account]]
+code = "assets:airtel:ugx"
+name = "Airtel Money wallet"
+type = "ASSET"
+currency = "UGX"
+rails = ["airtelmoney"]
+
+[[account]]
+code = "assets:bank:ugx"
+name = "Bank account"
+type = "ASSET"
+currency = "UGX"
+rails = ["BANK"]
+
+[[account]]
+code = "clearing:p2p:ugx"
+name = "P2P fiat awaiting reconciliation"
+type = "ASSET"
+currency = "UGX"
+role = "CLEARING"
+
+[[account]]
+code = "equity:conversion:usdt"
+name = "Currency conversion (USDT)"
+type = "EQUITY"
+currency = "USDT"
+role = "CONVERSION"
+
+[[account]]
+code = "equity:conversion:ugx"
+name = "Currency conversion (UGX)"
+type = "EQUITY"
+currency = "UGX"
+role = "CONVERSION"
+
+[[account]]
+code = "equity:opening:ugx"
+name = "Opening balances (UGX)"
+type = "EQUITY"
+currency = "UGX"
+
+[[account]]
+code = "equity:opening:usdt"
+name = "Opening balances (USDT)"
+type = "EQUITY"
+currency = "USDT"
+
+[[account]]
+code = "equity:owner:ugx"
+name = "Owner contributions and drawings (UGX)"
+type = "EQUITY"
+currency = "UGX"
+
+[[account]]
+code = "expenses:fees:binance:usdt"
+name = "Binance P2P commission"
+type = "EXPENSE"
+currency = "USDT"
+role = "EXCHANGE_FEE"
+
+[[account]]
+code = "expenses:fees:mtn:ugx"
+name = "MTN MoMo charges"
+type = "EXPENSE"
+currency = "UGX"
+
+[[account]]
+code = "expenses:fees:airtel:ugx"
+name = "Airtel Money charges"
+type = "EXPENSE"
+currency = "UGX"
+
+[[account]]
+code = "expenses:fees:bank:ugx"
+name = "Bank charges"
+type = "EXPENSE"
+currency = "UGX"
+
+# --- Reconciliation ------------------------------------------------------------------------
+[reconciliation]
+# A statement line matches an order created within this many minutes (exact amount required).
+window_minutes = 120
+# Time zone of statement lines that carry a date only.
+timezone = "Africa/Kampala"
+
+# --- Statement exports (PLACEHOLDER column names: formats UNKNOWN) -------------------------
+[[statement_source]]
+key = "mtn-momo"
+description = "MTN MoMo statement export (format UNKNOWN: placeholder columns)"
+account = "assets:mtn:ugx"
+fee_account = "expenses:fees:mtn:ugx"
+currency = "UGX"
+timezone = "Africa/Kampala"
+accepted_statuses = ["SUCCESSFUL"]
+
+[statement_source.columns]
+occurred_at = "Date"
+occurred_at_format = "%Y-%m-%d %H:%M:%S"
+amount = "Amount"
+fee = "Fee"
+transaction_id = "Transaction ID"
+status = "Status"
+memo = "Description"
+counterparty = "From/To"
+
+[[statement_source]]
+key = "airtel-money"
+description = "Airtel Money statement export (format UNKNOWN: placeholder columns)"
+account = "assets:airtel:ugx"
+fee_account = "expenses:fees:airtel:ugx"
+currency = "UGX"
+
+[statement_source.columns]
+occurred_at = "Transaction Date"
+occurred_at_format = "%d/%m/%Y %H:%M"
+credit = "Credit"
+debit = "Debit"
+fee = "Charges"
+transaction_id = "Reference"
+
+[[statement_source]]
+key = "bank"
+description = "Bank statement export (format UNKNOWN: placeholder columns, date only)"
+account = "assets:bank:ugx"
+fee_account = "expenses:fees:bank:ugx"
+currency = "UGX"
+skip_lines = 0
+
+[statement_source.columns]
+occurred_at = "Value Date"
+occurred_at_format = "%d-%m-%Y"
+credit = "Money In"
+debit = "Money Out"
+memo = "Narrative"

@@ -48,6 +48,15 @@ def test_redact_structured_values() -> None:
     assert redact_value("provider", "binance") == "binance"
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["ledger_encryption_keys", "LEDGER_ENCRYPTION_KEYS", "counterparty", "memo", "phone_number"],
+)
+def test_ledger_secrets_and_personal_fields_are_redacted(key: str) -> None:
+    assert redact_value(key, "Jane Example 0772000000") == REDACTED
+    assert "s3cretFernetKey" not in redact_text(f"{key}=s3cretFernetKey")
+
+
 def test_json_log_record_is_structured_and_redacted() -> None:
     record = logging.LogRecord(
         "app.test", logging.WARNING, __file__, 1, "calling with api_key=%s", ("SECRETVALUE",), None

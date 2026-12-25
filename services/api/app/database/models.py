@@ -16,8 +16,10 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     SmallInteger,
     String,
@@ -678,3 +680,259 @@ class PaperTrade(Base):
         UniqueConstraint("run_id", "sequence", name="uq_paper_trades_run_sequence"),
         Index("ix_paper_trades_run_decided", "run_id", "decided_at"),
     )
+
+
+# ----------------------------------------------------------------------------------------
+# Phase 07: double-entry ledger, sources and reconciliation (migration 0007)
+# ----------------------------------------------------------------------------------------
+# Every table below except source_record_personal is append-only (trigger). The database also
+# checks at commit that each journal entry has >= 2 postings balancing per currency.
+
+
+class LedgerAccount(Base):
+    __tablename__ = "ledger_accounts"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(200), unique=True)
+    name: Mapped[str] = mapped_column(String(120))
+    account_type: Mapped[str] = mapped_column(String(16))
+    currency: Mapped[str] = mapped_column(String(10))
+    role: Mapped[str] = mapped_column(String(16))
+    rails: Mapped[list[str]] = mapped_column(ARRAY(String(64)))
+    content_sha256: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str] = mapped_column(String(100))
+
+    __table_args__ = (
+        CheckConstraint(
+            "account_type IN ('ASSET', 'LIABILITY', 'EQUITY', 'INCOME', 'EXPENSE')",
+            name="account_type",
+        ),
+        CheckConstraint(
+            "role IN ('GENERAL', 'EXCHANGE', 'EXCHANGE_FEE', 'CLEARING', 'CONVERSION')",
+            name="role",
+        ),
+        CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name="content_sha256"),
+        UniqueConstraint("id", "currency", name="uq_ledger_accounts_id_currency"),
+        Index(
+            "uq_ledger_accounts_role_currency",
+            "role",
+            "currency",
+            unique=True,
+            postgresql_where=text("role <> 'GENERAL'"),
+        ),
+    )
+
+
+class JournalEntryRecord(Base):
+    __tablename__ = "journal_entries"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), unique=True)
+    entry_key: Mapped[str] = mapped_column(String(160), unique=True)
+    content_sha256: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(20))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    description: Mapped[str] = mapped_column(String(300))
+    reverses_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True
+    )
+    created_by: Mapped[str] = mapped_column(String(100))
+
+    postings: Mapped[list[PostingRecord]] = relationship(
+        back_populates="entry", order_by="PostingRecord.line"
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "source IN ('MANUAL', 'OPENING', 'BINANCE_ORDER', 'STATEMENT_LINE', "
+            "'RECLASSIFICATION', 'REVERSAL')",
+            name="source",
+        ),
+        CheckConstraint("(source = 'REVERSAL') = (reverses_id IS NOT NULL)", name="reversal"),
+        CheckConstraint("reverses_id IS NULL OR reverses_id <> id", name="not_self"),
+        CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name="content_sha256"),
+        Index("ix_journal_entries_occurred", "occurred_at", "id"),
+    )
+
+
+class PostingRecord(Base):
+    __tablename__ = "postings"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    entry_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("journal_entries.id", ondelete="RESTRICT")
+    )
+    line: Mapped[int] = mapped_column(SmallInteger)
+    account_id: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(10))
+    amount: Mapped[Decimal] = mapped_column(CryptoAmount)
+
+    entry: Mapped[JournalEntryRecord] = relationship(back_populates="postings")
+    account: Mapped[LedgerAccount] = relationship(
+        primaryjoin="PostingRecord.account_id == LedgerAccount.id",
+        foreign_keys="PostingRecord.account_id",
+        viewonly=True,
+    )
+
+    __table_args__ = (
+        CheckConstraint("amount <> 0", name="amount_nonzero"),
+        CheckConstraint("line >= 1", name="line_positive"),
+        ForeignKeyConstraint(
+            ["account_id", "currency"],
+            ["ledger_accounts.id", "ledger_accounts.currency"],
+            name="fk_postings_account_id_ledger_accounts",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("entry_id", "line", name="uq_postings_entry_line"),
+        Index("ix_postings_account", "account_id"),
+    )
+
+
+class TradeCycleRecord(Base):
+    __tablename__ = "trade_cycles"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    cycle_key: Mapped[str] = mapped_column(String(80), unique=True)
+    description: Mapped[str] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str] = mapped_column(String(100))
+
+
+class TradeCycleEntry(Base):
+    __tablename__ = "trade_cycle_entries"
+
+    cycle_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("trade_cycles.id", ondelete="RESTRICT"), primary_key=True
+    )
+    entry_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("journal_entries.id", ondelete="RESTRICT"),
+        primary_key=True,
+        unique=True,
+    )
+
+
+class StatementImport(Base):
+    __tablename__ = "statement_imports"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), unique=True)
+    source_key: Mapped[str] = mapped_column(String(80))
+    account_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("ledger_accounts.id", ondelete="RESTRICT")
+    )
+    file_sha256: Mapped[str] = mapped_column(String(64))
+    mapping_sha256: Mapped[str] = mapped_column(String(64))
+    rows: Mapped[int] = mapped_column(Integer)
+    created_records: Mapped[int] = mapped_column(Integer)
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    imported_by: Mapped[str] = mapped_column(String(100))
+
+    __table_args__ = (
+        CheckConstraint("file_sha256 ~ '^[0-9a-f]{64}$'", name="file_sha256"),
+        CheckConstraint("mapping_sha256 ~ '^[0-9a-f]{64}$'", name="mapping_sha256"),
+        CheckConstraint(
+            "rows >= 0 AND created_records >= 0 AND created_records <= rows", name="counts"
+        ),
+        UniqueConstraint("source_key", "file_sha256", name="uq_statement_imports_source_file"),
+    )
+
+
+class SourceRecord(Base):
+    """A Binance order or a statement line, without personal data (see SourceRecordPersonal)."""
+
+    __tablename__ = "source_records"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), unique=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    record_key: Mapped[str] = mapped_column(String(160), unique=True)
+    content_sha256: Mapped[str] = mapped_column(String(64))
+    import_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("statement_imports.id", ondelete="RESTRICT")
+    )
+    account_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("ledger_accounts.id", ondelete="RESTRICT")
+    )
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    has_time: Mapped[bool] = mapped_column(Boolean)
+    currency: Mapped[str] = mapped_column(String(10))
+    amount: Mapped[Decimal] = mapped_column(CryptoAmount)
+    side: Mapped[str | None] = mapped_column(String(4))
+    status: Mapped[str | None] = mapped_column(String(24))
+    payment_method: Mapped[str | None] = mapped_column(String(64))
+    not_posted_reason: Mapped[str | None] = mapped_column(String(32))
+    details: Mapped[dict[str, object]] = mapped_column(JSONB)
+    entry_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True
+    )
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    recorded_by: Mapped[str] = mapped_column(String(100))
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('BINANCE_ORDER', 'STATEMENT_LINE')", name="kind"),
+        CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name="content_sha256"),
+        CheckConstraint(
+            "(kind = 'STATEMENT_LINE') = (account_id IS NOT NULL AND import_id IS NOT NULL)",
+            name="line_fields",
+        ),
+        CheckConstraint(
+            "(kind = 'BINANCE_ORDER') = (side IS NOT NULL AND status IS NOT NULL)",
+            name="order_fields",
+        ),
+        CheckConstraint("side IS NULL OR side IN ('BUY', 'SELL')", name="side"),
+        CheckConstraint("kind = 'BINANCE_ORDER' OR amount <> 0", name="line_amount_nonzero"),
+        CheckConstraint("kind = 'STATEMENT_LINE' OR amount > 0", name="order_amount"),
+        CheckConstraint("(entry_id IS NULL) = (not_posted_reason IS NOT NULL)", name="posted"),
+        Index("ix_source_records_kind_occurred", "kind", "occurred_at"),
+    )
+
+
+class SourceRecordPersonal(Base):
+    """Encrypted personal fields of a source record. Purged after the personal-data retention."""
+
+    __tablename__ = "source_record_personal"
+
+    record_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("source_records.id", ondelete="RESTRICT"), primary_key=True
+    )
+    memo_enc: Mapped[bytes | None] = mapped_column(LargeBinary)
+    counterparty_enc: Mapped[bytes | None] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("memo_enc IS NOT NULL OR counterparty_enc IS NOT NULL", name="not_empty"),
+    )
+
+
+class ReconciliationMatch(Base):
+    __tablename__ = "reconciliation_matches"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    order_record_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("source_records.id", ondelete="RESTRICT"), unique=True
+    )
+    line_record_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("source_records.id", ondelete="RESTRICT"), unique=True
+    )
+    delta_seconds: Mapped[int] = mapped_column(Integer)
+    rules: Mapped[dict[str, object]] = mapped_column(JSONB)
+    matched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    matched_by: Mapped[str] = mapped_column(String(100))
+
+
+class ReconciliationExplanation(Base):
+    __tablename__ = "reconciliation_explanations"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    record_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("source_records.id", ondelete="RESTRICT"), unique=True
+    )
+    note: Mapped[str] = mapped_column(String(300))
+    reclass_entry_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True
+    )
+    explained_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    explained_by: Mapped[str] = mapped_column(String(100))

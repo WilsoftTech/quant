@@ -20,8 +20,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.domain.currency import get_crypto_asset, get_fiat_currency
 
-APP_VERSION: Final = "0.3.1"
-CURRENT_PHASE: Final = "PHASE_06"
+APP_VERSION: Final = "0.4.0"
+CURRENT_PHASE: Final = "PHASE_07"
 
 #: Hosts the Binance adapter may contact. Prevents a mis-set base URL from sending traffic
 #: (or, in future phases, credentials) to an arbitrary host.
@@ -104,10 +104,16 @@ class Settings(BaseSettings):
 
     binance_enabled: bool = False
     binance_public_base_url: str = "https://www.binance.com"
-    # Reserved: signed SAPI endpoints are not used in Phase 01.
+    #: Signed, read-only account history (Phase 07, docs/decisions/0018). Used by the operator
+    #: CLI only; the API process never signs a request.
     binance_sapi_base_url: str = "https://api.binance.com"
     binance_api_key: SecretStr | None = None
     binance_api_secret: SecretStr | None = None
+    #: Off by default. On, the ledger CLI may fetch C2C order history with the key above, after
+    #: checking that the key can read only and is IP-restricted.
+    binance_account_history_enabled: bool = False
+    #: recvWindow of signed requests (documented default 5000 ms, maximum 60000 ms).
+    binance_recv_window_ms: int = Field(default=5000, ge=1000, le=60_000)
 
     # --- Market-data ingestion (Phase 02) -------------------------------------------------
     #: Off by default: continuous polling keeps a serverless database awake (cost).
@@ -194,6 +200,17 @@ class Settings(BaseSettings):
     paper_assumptions_file: str | None = None
     simulation_retention_days: int = Field(default=180, ge=1, le=730)
 
+    # --- Ledger and reconciliation (Phase 07, docs/decisions/0018, 0019) ------------------
+    #: Fernet keys (comma-separated, newest first) that encrypt personal fields of statement
+    #: lines. Required to import statements. Older keys still decrypt (rotation).
+    ledger_encryption_keys: SecretStr | None = None
+    #: Encrypted personal fields are deleted this many days after they were stored. The ledger
+    #: records themselves are kept: they are the books.
+    ledger_personal_data_retention_days: int = Field(default=365, ge=30, le=3650)
+    #: The ledger configuration (chart, reconciliation rules, statement sources). The API reads
+    #: its [reconciliation] rules to report open items; without it, the documented defaults.
+    ledger_config_file: str | None = None
+
     # --- Reserved for future phases (inactive) ----------------------------------------
     coingecko_enabled: bool = False
     coingecko_api_key: SecretStr | None = None
@@ -219,6 +236,7 @@ class Settings(BaseSettings):
         "google_api_key",
         "groq_api_key",
         "advertiser_pseudonym_key",
+        "ledger_encryption_keys",
         mode="before",
     )
     @classmethod
@@ -237,6 +255,7 @@ class Settings(BaseSettings):
         "paper_strategy_key",
         "paper_strategy_version",
         "paper_assumptions_file",
+        "ledger_config_file",
         mode="before",
     )
     @classmethod
@@ -385,6 +404,20 @@ class Settings(BaseSettings):
                 errors.append("PAPER_TRADING_ENABLED=true requires DATABASE_URL (paper ledger).")
             if self.paper_strategy_key is None:
                 errors.append("PAPER_TRADING_ENABLED=true requires PAPER_STRATEGY_KEY.")
+        if self.binance_account_history_enabled and (
+            self.binance_api_key is None or self.binance_api_secret is None
+        ):
+            errors.append(
+                "BINANCE_ACCOUNT_HISTORY_ENABLED=true requires BINANCE_API_KEY and "
+                "BINANCE_API_SECRET (a read-only, IP-restricted key)."
+            )
+        if self.ledger_encryption_keys is not None:
+            from app.core.protection import FieldProtectionError, parse_keys
+
+            try:
+                parse_keys(self.ledger_encryption_keys.get_secret_value())
+            except FieldProtectionError as exc:
+                errors.append(f"LEDGER_ENCRYPTION_KEYS: {exc}")
         if (self.alert_quiet_hours_start is None) is not (self.alert_quiet_hours_end is None):
             errors.append("ALERT_QUIET_HOURS_START and ALERT_QUIET_HOURS_END go together.")
 

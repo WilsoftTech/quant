@@ -12,7 +12,8 @@ A read-only P2P crypto market-intelligence platform (USDT/UGX first). See `READM
 * No new services, queues, caches or infrastructure without an ADR justified by measurements.
 
 ## 3. Absolute prohibitions
-* No code that places, cancels or confirms trades, moves funds, releases escrow, withdraws, or changes advertisements. No signed Binance requests and no withdrawal permissions.
+* No code that places, cancels or confirms trades, moves funds, releases escrow, withdraws, or changes advertisements. No withdrawal permissions.
+* No signed Binance requests, with one exception approved by the operator on 2026-12-25 ([ADR 0018](docs/decisions/0018-signed-read-only-account-history-and-ledger.md)): signed **GET** requests from `services/api/app/providers/binance_account/` only, to two documented read-only paths (`/sapi/v1/c2c/orderMatch/listUserOrderHistory` and `/sapi/v1/account/apiRestrictions`). The key must be read-only and IP-restricted, and it is checked before every fetch. The API process never loads that module. Safety tests enforce these limits.
 * `LIVE_TRADING_ENABLED`, `WITHDRAWALS_ENABLED` and `PAYMENT_AUTOMATION_ENABLED` must keep aborting startup when true.
 * No undocumented endpoints, scraping, authentication bypass, header spoofing or rate-limit circumvention. Integrate only interfaces verified in official documentation (record them in `docs/api/`).
 * No invented endpoints, parameters or provider capabilities. Unknown means `UNKNOWN`.
