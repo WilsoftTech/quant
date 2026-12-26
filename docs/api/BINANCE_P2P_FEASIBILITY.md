@@ -245,3 +245,8 @@ No documented example pairs limit values with a price, so the documentation cann
 * Question 5 of §10 (`ads/search` with a read-only key) is still open. Phase 07 does not use `ads/search`.
 * Live status: **not tested.** No API key exists yet.
 
+
+## 16. Phase 09 groundwork: merchant ad management (2026-12-26)
+* Re-read the developer docs' C2C section: it still documents only `listUserOrderHistory`. No ad, merchant or open-order endpoint has been added since 2021-08-05.
+* The ad-management and order-follow-up endpoints (`/sapi/v1/c2c/agent/ads/*`, `/sapi/v1/c2c/agent/orderMatch/*`) are documented only in the P2P Skill. They, their key permission (unnamed) and their gaps are recorded in [BINANCE_C2C_MERCHANT_ADS.md](BINANCE_C2C_MERCHANT_ADS.md).
+* The §3 row "Ad publish / update / status" stays `REQUIRES_MERCHANT_APPROVAL`. No code calls these endpoints. Using them needs the proposed [ADR 0022](../decisions/0022-authorized-merchant-ad-management.md) to be accepted.
