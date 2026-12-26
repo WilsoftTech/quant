@@ -88,6 +88,8 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        # A validation error must never echo the configured values: they include secrets.
+        hide_input_in_errors=True,
     )
 
     # --- Application ------------------------------------------------------------------

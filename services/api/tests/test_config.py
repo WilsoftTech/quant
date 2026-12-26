@@ -35,6 +35,17 @@ def test_mock_mode_must_be_explicitly_enabled() -> None:
         make_settings(mock_data_enabled=False)
 
 
+def test_a_rejected_configuration_never_echoes_its_values() -> None:
+    secret = "sk-test-DoNotEchoThisValue1234567890"
+    with pytest.raises(ValidationError) as caught:
+        make_settings(openai_api_key=secret, live_trading_enabled=True)
+    message = str(caught.value)
+    assert "read-only" in message
+    assert secret not in message
+    assert secret[-12:] not in message
+    assert "input_value" not in message
+
+
 def test_binance_provider_requires_binance_enabled() -> None:
     with pytest.raises(ValidationError, match="BINANCE_ENABLED"):
         make_settings(market_data_provider="binance", binance_enabled=False)
