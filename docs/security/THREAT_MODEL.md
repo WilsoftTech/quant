@@ -52,7 +52,7 @@
 ## Residual risks accepted for Phase 08
 
 * The guard checks numbers and citations, not meaning: a sentence without a number can still be wrong or misleading. Numbers written as words ("three percent") are not caught; the prompt forbids them.
-* The real-model evaluation has not been run yet. How often a given model is rejected, or refuses, is unknown until it is.
+* The evaluation (18 cases) passed with `gpt-6-luna`. How often a model is rejected, or refuses, in daily use is not yet measured, and a model update can change it.
 * With `AI_PROVIDER=openai`, aggregated market facts leave the host. OpenAI may keep abuse-monitoring logs for up to 30 days even with `store: false`.
 * Anomaly thresholds and floors are conventions, not calibrated on this market; expect some false flags at first.
 * The OpenAI key is read by the API process when AI is on. It is a `SecretStr`, sent only as a bearer header to `api.openai.com`, and redacted in logs.

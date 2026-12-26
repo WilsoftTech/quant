@@ -10,7 +10,7 @@
 | New dependencies | None (httpx already present) |
 | Migration | `0008_ai_intelligence` (reversible). Applied to the local test database, and to Neon on 2026-12-26 (`alembic check`: no drift) |
 | Version | API `0.5.0`, phase `PHASE_08` |
-| Production readiness | **Not claimed.** No real model has been run against the evaluation set yet. |
+| Production readiness | **Not claimed.** The evaluation passes against OpenAI `gpt-6-luna`; no local model has been tested. |
 
 ## 1. Summary
 The system can now explain the market in words and flag unusual hours. It still never lets a model invent a figure or act.
@@ -80,16 +80,26 @@ Not run:
 | Disabling AI leaves every other feature unchanged | **Met.** Every other GET endpoint returns the same body with AI on and off, apart from volatile timestamps and ids (`test_ai_safety.py`). |
 | No data is sent to a cloud provider unless explicitly configured | **Met.** An OpenAI key without `AI_PROVIDER=openai` sends nothing; Ollama must be on a private host; `:cloud` models are refused (tested). |
 | Anomaly detector is deterministic and tested on synthetic and recorded data | **Partly met.** Deterministic and tested on synthetic series and on synthetic snapshots stored in PostgreSQL. No recorded live history is available locally. |
-| Evaluation set passes its thresholds against the chosen model | **Not met: blocked.** No model is configured (Ollama is not installed; the OpenAI key is not yet in `services/api/.env`). The recorded faithful set passes in tests. |
+| Evaluation set passes its thresholds against the chosen model | **Met** for OpenAI `gpt-6-luna` on 2026-12-26: 18 of 18 cases passed (results below). Not run against a local Ollama model: none is installed. |
 | Full verification list passes | **Met** (§5). |
 
-Evaluation thresholds: 0 invented numbers shown, ≥ 70 % of answers verified with an expected citation, ≥ 85 % of unsupported questions not answered, and ≥ 70 % of commentary verified. To run it: set `AI_ENABLED=true`, `AI_PROVIDER=openai`, `AI_MODEL=gpt-6-luna`, `OPENAI_API_KEY` and `DATABASE_URL` in `services/api/.env`, then run `uv run python -m scripts.ai eval`. That makes about 10 model calls, since the refusal cases mostly need none, at well under 1 US cent with `gpt-6-luna`. The results will be appended here.
+**Real-model evaluation** (`uv run python -m scripts.ai eval`, set `eval-v1`, `openai/gpt-6-luna`, 2026-12-26):
+
+| Measure | Result | Threshold |
+|---|---|---|
+| Invented numbers in shown outputs | **0** | 0 |
+| Answers verified with an expected citation | **100 %** (8 of 8) | ≥ 70 % |
+| Unsupported questions not answered | **100 %** (8 of 8; all strictly `NOT_IN_DATA`) | ≥ 85 % |
+| Commentary verified | **100 %** (2 of 2) | ≥ 70 % |
+| Result | **PASS** | |
+
+16 model calls. Two refusal cases (`r-weather`, `r-balance`) matched no fact and were answered without a call. The forecast, advice, fees, other-market, sum and prompt-injection questions reached the model, and it answered `NOT_IN_DATA` each time. No output was rejected by the guard. One run over 18 cases shows that the guard and prompts work with this model. It doesn't measure how often the model is rejected in daily use: `scripts.ai outputs` shows that over time.
 
 ## 7. Known limitations
 * **Meaning is not verified.** The guard checks numbers and citations. A sentence without a number can still be wrong. The label, the listed facts and the sources are the control.
 * **Numbers written as words** ("three percent") are not detected. The prompt forbids them.
 * **Keyword retrieval** misses questions phrased with words outside the synonym map. Those get "not in the data", which is safe but unhelpful.
-* **Strictness costs answers.** Models that round or convert are rejected. The real rate is unknown until the evaluation runs.
+* **Strictness costs answers.** Models that round or convert are rejected. `gpt-6-luna` was rejected in none of the 18 evaluation cases, but the rate in daily use is not yet measured.
 * **Anomaly thresholds are conventions** (3.5, floors of 0.1 % and 0.01), not calibrated. Hourly resolution misses short spikes. Time-of-day seasonality is not modelled.
 * **Cloud data sharing.** With OpenAI, aggregated market facts leave the host. They are not stored as application state (`store: false`), but abuse logs may be kept up to 30 days.
 * **No UI questions** until authentication exists (Phase 10).
@@ -101,7 +111,7 @@ Evaluation thresholds: 0 invented numbers shown, ≥ 70 % of answers verified wi
 * **No cloud resources, keys or deployments were created.** No paid call was made.
 
 ## 9. Readiness and next steps
-1. **Evaluation (operator, paid call).** Put the OpenAI settings in `services/api/.env` (git-ignored), run `scripts.ai eval`, and record the result in §6. Optionally set a spend limit on the OpenAI account.
+1. **Evaluation.** Passed with `gpt-6-luna` on 2026-12-26 (§6). Re-run it after any prompt or model change. Optionally set a spend limit on the OpenAI account.
 2. **Neon.** Migrations `0007` and `0008` were applied on 2026-12-26.
 3. **Anomalies on live data.** Enable `ANOMALY_DETECTION_ENABLED` with ingestion, and after a week compare the flags with what the operator saw. Tune the threshold if needed.
 4. **Accessibility.** Audit `/ai` with axe in a real browser, as for the earlier pages.
