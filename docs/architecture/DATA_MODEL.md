@@ -237,6 +237,17 @@ Every foreign key is `RESTRICT`.
 
 **Retention:** the books are kept. Personal fields are deleted after their retention period. Binance counterparty nicknames are never stored.
 
+## Tables: Phase 08 (anomalies, AI outputs)
+
+Migration `0008_ai_intelligence` (reversible). Design: [ADR 0020](../decisions/0020-ai-provider-data-sharing-and-guardrails.md), [ADR 0021](../decisions/0021-statistical-anomaly-detection.md). Neither table holds personal data, secrets or net figures.
+
+| Table | Holds | Key columns and constraints |
+|---|---|---|
+| `anomalies` | One statistical anomaly of one series in one completed hour | `public_id` (uuid) and `anomaly_key` unique (`kind:series:hour`; written with `ON CONFLICT DO NOTHING`, so re-detection is idempotent); `provider_id` (FK, `RESTRICT`), `data_mode`, `asset_code`, `fiat_code`; `kind` (`PRICE_OUTLIER`, `SPREAD_OUTLIER`, `LIQUIDITY_DROP`, `PROVIDER_INSTABILITY`, `MERCHANT_SHARE_SHIFT`); `severity` (`MEDIUM`, `HIGH`); `series`, plus `payment_method_id` and `direction`, or `buy_method` and `sell_method` exactly for `SPREAD_OUTLIER` (CHECK); `bucket_start`; `value`, `baseline_median`, `baseline_mad` (`NUMERIC(38,18)`); `score`, `threshold` (`NUMERIC(20,10)`); `baseline_points`; `detected_at`. Index on `bucket_start`. Purged after `ANOMALY_RETENTION_DAYS` (90) |
+| `ai_outputs` | One commentary or answer, including refusals, rejections and failures (the audit log) | `public_id` unique; `kind` (`COMMENTARY`, `ANSWER`); `status` (`VERIFIED`, `NOT_IN_DATA`, `REJECTED`, `FAILED`); `prompt_version`; `provider` (`ollama`, `openai`), `model`, `local`; `question` (set exactly for `ANSWER`, ≤ 500 characters); `fact_sheet` (jsonb) and `fact_sheet_sha256` (CHECK: 64 hex); `output` (≤ 8000); `verification` (jsonb: invented numbers, miscitations, unknown citations, cited facts); `error_code` (set exactly for `FAILED`); tokens (non-negative), `latency_ms`; `model_called` (false for refusals without a matching fact: these do not count towards the caps); `created_at`. Indexes on `(kind, created_at)` and `created_at`. Purged after `AI_OUTPUT_RETENTION_DAYS` (90) |
+
+The API never returns the text of a `REJECTED` or `FAILED` output.
+
 ## Financial column types
 
 `app/database/types.py`. Floating-point column types are never used for money.
@@ -250,7 +261,7 @@ Every foreign key is `RESTRICT`.
 
 ## Deliberately not modelled yet
 
-Stored merchant scores (computed on read, ADR 0011), lot-level cost basis (ADR 0019), users and subscriptions (Phase 10). Each arrives with its own migration when its phase starts.
+Stored merchant scores (computed on read, ADR 0011), embeddings or a vector store (Phase 08 retrieves by keywords over a small fact sheet), lot-level cost basis (ADR 0019), users and subscriptions (Phase 10). Each arrives with its own migration when its phase starts.
 
 ## Environments and isolation
 

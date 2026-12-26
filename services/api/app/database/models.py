@@ -936,3 +936,106 @@ class ReconciliationExplanation(Base):
     )
     explained_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     explained_by: Mapped[str] = mapped_column(String(100))
+
+
+# ----------------------------------------------------------------------------------------
+# AI market intelligence (Phase 08, docs/decisions/0020, 0021)
+# ----------------------------------------------------------------------------------------
+
+
+class AnomalyRecord(Base):
+    """A statistically unusual hour of one series (no model involved). Written once per key."""
+
+    __tablename__ = "anomalies"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), unique=True)
+    anomaly_key: Mapped[str] = mapped_column(String(300), unique=True)
+    provider_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("data_providers.id", ondelete="RESTRICT")
+    )
+    data_mode: Mapped[str] = mapped_column(String(8))
+    asset_code: Mapped[str] = mapped_column(String(10))
+    fiat_code: Mapped[str] = mapped_column(String(3))
+    kind: Mapped[str] = mapped_column(String(32))
+    severity: Mapped[str] = mapped_column(String(8))
+    series: Mapped[str] = mapped_column(String(140))
+    payment_method_id: Mapped[str | None] = mapped_column(String(64))
+    direction: Mapped[str | None] = mapped_column(String(16))
+    buy_method: Mapped[str | None] = mapped_column(String(64))
+    sell_method: Mapped[str | None] = mapped_column(String(64))
+    bucket_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    value: Mapped[Decimal] = mapped_column(ExchangeRateValue)
+    baseline_median: Mapped[Decimal] = mapped_column(ExchangeRateValue)
+    baseline_mad: Mapped[Decimal] = mapped_column(ExchangeRateValue)
+    score: Mapped[Decimal] = mapped_column(RatioValue)
+    threshold: Mapped[Decimal] = mapped_column(RatioValue)
+    baseline_points: Mapped[int] = mapped_column(Integer)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('PRICE_OUTLIER', 'SPREAD_OUTLIER', 'LIQUIDITY_DROP', "
+            "'PROVIDER_INSTABILITY', 'MERCHANT_SHARE_SHIFT')",
+            name="kind",
+        ),
+        CheckConstraint("severity IN ('MEDIUM', 'HIGH')", name="severity"),
+        CheckConstraint("data_mode IN ('LIVE', 'MOCK')", name="data_mode"),
+        CheckConstraint(
+            "(kind = 'SPREAD_OUTLIER') = (buy_method IS NOT NULL AND sell_method IS NOT NULL "
+            "AND payment_method_id IS NULL AND direction IS NULL)",
+            name="series_fields",
+        ),
+        CheckConstraint("baseline_points >= 3 AND threshold > 0", name="baseline"),
+        Index("ix_anomalies_bucket_start", "bucket_start"),
+    )
+
+
+class AIOutput(Base):
+    """One model call: its prompt version, fact sheet, output and verification result.
+
+    Kept for audit, including rejected outputs (which are never shown as commentary). Purged
+    after ``AI_OUTPUT_RETENTION_DAYS``. Holds no secret and no personal data: fact sheets are
+    built from aggregated, pseudonymised figures only.
+    """
+
+    __tablename__ = "ai_outputs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), unique=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16))
+    prompt_version: Mapped[str] = mapped_column(String(32))
+    provider: Mapped[str] = mapped_column(String(16))
+    model: Mapped[str] = mapped_column(String(100))
+    local: Mapped[bool] = mapped_column(Boolean)
+    question: Mapped[str | None] = mapped_column(String(500))
+    fact_sheet: Mapped[dict[str, object]] = mapped_column(JSONB)
+    fact_sheet_sha256: Mapped[str] = mapped_column(String(64))
+    output: Mapped[str | None] = mapped_column(String(8000))
+    verification: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    error_code: Mapped[str | None] = mapped_column(String(32))
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    #: True when a model was called (refusals without a matching fact are not).
+    model_called: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('COMMENTARY', 'ANSWER')", name="kind"),
+        CheckConstraint(
+            "status IN ('VERIFIED', 'NOT_IN_DATA', 'REJECTED', 'FAILED')", name="status"
+        ),
+        CheckConstraint("provider IN ('ollama', 'openai')", name="provider"),
+        CheckConstraint("(kind = 'ANSWER') = (question IS NOT NULL)", name="question"),
+        CheckConstraint("(status = 'FAILED') = (error_code IS NOT NULL)", name="error"),
+        CheckConstraint("fact_sheet_sha256 ~ '^[0-9a-f]{64}$'", name="sha256"),
+        CheckConstraint(
+            "(input_tokens IS NULL OR input_tokens >= 0) "
+            "AND (output_tokens IS NULL OR output_tokens >= 0)",
+            name="tokens",
+        ),
+        Index("ix_ai_outputs_kind_created", "kind", "created_at"),
+        Index("ix_ai_outputs_created_at", "created_at"),
+    )

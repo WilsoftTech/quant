@@ -2,16 +2,16 @@
 
 **Market Intelligence. Precision Trading.** A P2P cryptocurrency market-intelligence platform by Wilsoft Labs, starting with **USDT/UGX** on Binance P2P (MTN MoMo, Airtel Money, bank transfer).
 
-> **Status: Phase 04 (dashboard) implemented**, on top of Phase 03A (verified cost profiles). No net profit is shown until you have verified every charge on a route. The system is **read-only**: it analyses opportunities but cannot place trades, move funds or release escrow. Opportunities are indicative, not financial advice. There is **no authentication yet**, so run it only on localhost or a protected private network. See [ROADMAP.md](ROADMAP.md).
+> **Status: Phase 08 (AI market intelligence) implemented**, on top of Phases 01–07. No net profit is shown until you have verified every charge on a route. The system is **read-only**: it analyses opportunities but cannot place trades, move funds or release escrow. Opportunities are indicative, not financial advice. There is **no authentication yet**, so run it only on localhost or a protected private network. See [ROADMAP.md](ROADMAP.md).
 
 ## Contents
 [Overview](#overview) · [Architecture](#architecture) · [Prerequisites](#prerequisites) · [Installation](#installation) · [Environment](#environment-setup) · [Local development](#local-development) · [Ledger](#ledger-statements-and-reconciliation-real-books) · [Backups](#backups-and-point-in-time-restore) · [Docker](#docker) · [Testing](#testing) · [API](#api) · [Limitations](#current-limitations) · [Troubleshooting](#troubleshooting)
 
 ## Overview
 
-| Area | State after Phase 07 |
+| Area | State after Phase 08 |
 |---|---|
-| Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history and bucketed aggregates (SQL, NUMERIC), analytics summary, alerts, notification status and deliveries, opportunities, paper-trading runs and strategies, cost profiles and cost simulation, merchants, ledger (trial balance, journal, trade cycles), reconciliation, portfolio; gzip for large responses |
+| Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history and bucketed aggregates (SQL, NUMERIC), analytics summary, alerts, notification status and deliveries, opportunities, paper-trading runs and strategies, cost profiles and cost simulation, merchants, ledger (trial balance, journal, trade cycles), reconciliation, portfolio, AI status, outputs and anomalies; gzip for large responses |
 | Market data | Mock provider (explicit opt-in, labelled *simulation*) and Binance P2P provider (public endpoints verified live 2026-12-20) |
 | Ingestion | In-process scheduler (off by default): polls every payment method in both directions, spaced requests, jittered exponential backoff, freshness/staleness, provider alerts, hourly retention ([ADR 0007](docs/decisions/0007-in-process-ingestion-scheduler.md)) |
 | Storage | NUMERIC snapshot summaries (90 days) and ad-level rows (7 days); advertiser nicknames replaced by an HMAC pseudonym ([ADR 0008](docs/decisions/0008-snapshot-storage-minimization-retention.md)); opportunities (ended ones 90 days) ; append-only tariffs, reviews and settlement profiles |
@@ -20,10 +20,11 @@
 | Alerts | Telegram `sendMessage` to one chat, outbound only (off by default): net-profitable opportunities (verified costs only, once confirmed) and provider alerts; dedup, Telegram-safe spacing, hourly cap, bounded retries, quiet hours, daily digest; every decision audited ([ADR 0015](docs/decisions/0015-telegram-alert-delivery.md)) |
 | Paper trading | Deterministic backtests of versioned strategies over stored snapshots, with modelled latency, cancellations, timeouts, partial fills and transfer failures; metrics, sensitivity and bit-for-bit verification; optional forward paper run on live snapshots (off by default). Every result labelled `PAPER`; nothing is ever ordered ([ADR 0016](docs/decisions/0016-simulation-execution-assumptions.md), [0017](docs/decisions/0017-simulation-control-surface.md)) |
 | Accounting | The operator's real books (`REAL`, separate from `PAPER`): double-entry ledger balanced per currency in the domain and at commit, append-only with reversals; Binance P2P order history through a signed, read-only key checked before every fetch; mapped CSV statement imports with encrypted personal fields; reconciliation with an exceptions queue; portfolio valued at the conservative bid. Every write is an operator CLI command ([ADR 0018](docs/decisions/0018-signed-read-only-account-history-and-ledger.md), [0019](docs/decisions/0019-portfolio-valuation-conservative-bid.md)) |
+| AI intelligence | Off by default. Statistical anomaly detection (robust median/MAD scores, no model) on hourly aggregates. Commentary and CLI questions from a numbered fact sheet, through local Ollama or, by explicit choice, OpenAI. A number guard rejects any number that the cited facts do not contain. Daily caps, a kill switch and an audit of every call. No action is ever taken ([ADR 0020](docs/decisions/0020-ai-provider-data-sharing-and-guardrails.md), [0021](docs/decisions/0021-statistical-anomaly-detection.md)) |
 | Financial core | Decimal-only money, quantity and rate types; documented rounding policy |
-| Database | SQLAlchemy 2 + Alembic (`0007`); Neon provisioned (Postgres only, at `0006` since 2026-12-24; `0007` not applied yet); local Postgres via Docker |
-| Frontend | Next.js terminal shell: overview; markets (ingestion status, alerts, filterable ad tables with merchant grades, price/spread/liquidity charts from 6 h to 90 d); opportunities (active and recent, detail drawer with cost breakdown, freshness countdown and links to the snapshot and counterparty); merchants (scores, stored history, deep links); analytics (rail comparison, daily and by-hour gross spread, provider uptime); alerts (rules in effect, deliveries, suppressions, failures); paper trading (runs, metrics, equity curve, cost breakdown, sensitivity, cycles, limitations); portfolio (capital, holdings, valuation source, realised results, costs); transactions (trial balance, reconciliation exceptions, trade cycles, journal); settings with cost profiles and cost simulator. Accessibility audited with axe in a real browser ([ADR 0013](docs/decisions/0013-chart-library-lightweight-charts.md), [0014](docs/decisions/0014-motion-polling-compression.md)) |
-| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0019, Telegram Bot API and Binance C2C order-history verification, phase plans and reports |
+| Database | SQLAlchemy 2 + Alembic (`0008`); Neon provisioned (Postgres only, at `0006` since 2026-12-24; `0007` and `0008` not applied yet); local Postgres via Docker |
+| Frontend | Next.js terminal shell: overview; markets (ingestion status, alerts, filterable ad tables with merchant grades, price/spread/liquidity charts from 6 h to 90 d); opportunities (active and recent, detail drawer with cost breakdown, freshness countdown and links to the snapshot and counterparty); merchants (scores, stored history, deep links); analytics (rail comparison, daily and by-hour gross spread, provider uptime); alerts (rules in effect, deliveries, suppressions, failures); paper trading (runs, metrics, equity curve, cost breakdown, sensitivity, cycles, limitations); portfolio (capital, holdings, valuation source, realised results, costs); transactions (trial balance, reconciliation exceptions, trade cycles, journal); AI (anomalies, commentary and answers with their facts and sources, labelled *AI-generated*); settings with cost profiles and cost simulator. Accessibility audited with axe in a real browser ([ADR 0013](docs/decisions/0013-chart-library-lightweight-charts.md), [0014](docs/decisions/0014-motion-polling-compression.md)) |
+| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0021, Telegram Bot API, Binance C2C order-history, Ollama and OpenAI Responses verification, phase plans and reports |
 
 ## Architecture
 
@@ -120,6 +121,11 @@ Key API settings:
 | `BINANCE_RECV_WINDOW_MS` | `5000` | `recvWindow` of signed requests (1,000–60,000). |
 | `LEDGER_ENCRYPTION_KEYS` | empty | Comma-separated Fernet keys (`scripts.ledger key generate`); the first encrypts, all decrypt. Needed to import statements with personal fields. Set it for the CLI only, never for the API. |
 | `LEDGER_PERSONAL_DATA_RETENTION_DAYS` / `LEDGER_CONFIG_FILE` | `365` / empty | When `purge-personal` deletes encrypted personal fields; the ledger TOML whose `[reconciliation]` rules the API reports. |
+| `ANOMALY_DETECTION_ENABLED` / `ANOMALY_BASELINE_DAYS` / `ANOMALY_THRESHOLD` / `ANOMALY_RETENTION_DAYS` | `false` / `7` / `3.5` / `90` | Statistical anomaly detection once per completed hour. Needs ingestion and a database. No model involved. |
+| `AI_ENABLED` / `AI_PROVIDER` / `AI_MODEL` | `false` / `ollama` / empty | AI commentary and answers. On, it needs a database and a model. `openai` sends aggregated facts to OpenAI and needs `OPENAI_API_KEY`. |
+| `OLLAMA_BASE_URL` / `OPENAI_API_KEY` | `http://localhost:11434` / empty | Ollama must be on a loopback or private address; `:cloud` models are refused. The OpenAI key is a secret. |
+| `AI_MAX_REQUESTS_PER_DAY` / `AI_MAX_TOKENS_PER_DAY` / `AI_REQUEST_TIMEOUT_SECONDS` / `AI_MAX_OUTPUT_TOKENS` | `50` / `200000` / `60` / `1200` | Daily caps (local midnight) and per-call limits. |
+| `AI_COMMENTARY_INTERVAL_HOURS` / `AI_WINDOW_HOURS` / `AI_OUTPUT_RETENTION_DAYS` | `0` (off) / `24` / `90` | Scheduled commentary (needs ingestion), the facts' time window, retention of outputs. |
 | `LIVE_TRADING_ENABLED`, `WITHDRAWALS_ENABLED`, `PAYMENT_AUTOMATION_ENABLED` | `false` | **Setting any to `true` aborts startup.** |
 
 The API validates configuration at startup and refuses unsafe combinations (mock or debug in production, wildcard CORS, non-Binance hosts, missing database in production, …).
@@ -215,6 +221,24 @@ uv run python -m scripts.ledger purge-personal                  # after LEDGER_P
 * **Undocumented Binance semantics.** Maker orders are stored but not posted, and they appear as exceptions. Commissions carry a warning. See [docs/api/BINANCE_C2C_ORDER_HISTORY.md](docs/api/BINANCE_C2C_ORDER_HISTORY.md).
 * The Portfolio and Transactions pages show the result.
 
+### AI market intelligence
+Off by default. Anomalies are statistics, not AI. Commentary and answers come from a model and are labelled *AI-generated*. A model only sees the fact sheet (`facts` prints it). Its output is shown only when every number matches a cited fact. Run in `services/api`:
+
+```powershell
+uv run python -m scripts.ai facts                  # the fact sheet a model would see (no model call)
+uv run python -m scripts.ai detect --hours 48      # anomalies over stored history (no model)
+uv run python -m scripts.ai commentary             # needs AI_ENABLED=true and a model
+uv run python -m scripts.ai ask "Which rail had the widest spread?"
+uv run python -m scripts.ai outputs                # recent outputs, rejected ones included
+uv run python -m scripts.ai show <output id>
+uv run python -m scripts.ai usage                  # calls and tokens today against the caps
+uv run python -m scripts.ai eval                   # the evaluation set against the configured model (not stored)
+```
+
+* **Local (default).** Install [Ollama](https://ollama.com), `ollama pull <model>`, and set `AI_MODEL` to it. Set `OLLAMA_NO_CLOUD=1` for the Ollama server so that it never forwards to Ollama's cloud.
+* **OpenAI (explicit).** Set `AI_PROVIDER=openai`, `OPENAI_API_KEY` and a model, e.g. `gpt-6-luna`. Aggregated market facts (no personal data, no net figures) then leave the host. See [docs/api/OPENAI_RESPONSES_API.md](docs/api/OPENAI_RESPONSES_API.md).
+* Questions are asked only from the CLI. The `/ai` page and the API are read-only.
+
 ### Backups and point-in-time restore
 Real books make backups mandatory before you rely on them.
 
@@ -264,6 +288,11 @@ Telegram test message (real network call, manual, needs `TELEGRAM_ALERTS_ENABLED
 uv run python -m scripts.telegram_test   # prints the result code and message id, never the token
 ```
 
+AI evaluation against the configured model (real model calls, manual, counts against the daily caps):
+```bash
+uv run python -m scripts.ai eval   # exit code 0 only when every threshold is met
+```
+
 **Frontend** (`apps/web`):
 ```bash
 pnpm typecheck && pnpm lint && pnpm test && pnpm build
@@ -307,12 +336,17 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 | GET | `/api/v1/ledger/cycles` | Trade cycles with their state, realised result, residual and costs |
 | GET | `/api/v1/reconciliation` | Matches, open exceptions and explanations under the configured rules (no personal data) |
 | GET | `/api/v1/portfolio` | Holdings, capital at the conservative bid with its price source, clearing, realised results, costs |
+| GET | `/api/v1/ai/status` | AI on or off, provider, model, local or cloud and its host, caps and today's usage, detector settings |
+| GET | `/api/v1/ai/outputs?kind=COMMENTARY\|ANSWER&include_rejected=false&limit=20` | Stored commentary and answers with their cited facts and sources. Rejected or failed outputs never return text. 503 without a database. |
+| GET | `/api/v1/ai/outputs/{id}` | One output with every fact of its sheet |
+| GET | `/api/v1/ai/anomalies?hours=24&limit=50` | Statistical anomalies, newest first (1–720 h). 503 without a database. |
 
 Success: `{"data": …, "meta": {"request_id", "generated_at", "data_mode"}}`. Error: `{"error": {"code", "message", "request_id", "details"}}`. Decimals are strings. Every response has an `X-Request-ID`. Interactive docs: http://127.0.0.1:8000/docs (disabled in production).
 
 ## Current limitations
 * Read-only by design. Opportunities are analysis only. The ledger reconciles nothing real yet: no Binance key and no statement samples exist, so the signed adapter is tested against mocked responses only and the statement mappings are placeholders. Telegram alerts are informational and outbound only, and no opportunity alert can go out until a route's tariffs are verified. Chart and analytics spreads are gross, before any cost.
 * Paper results rest on execution assumptions that are guesses until Phase 07 reconciliation, cover at most the 7 days of ad history, and model fills between snapshots instead of observing them. Past results do not predict future ones.
+* AI text can be wrong without a number: the guard checks numbers and citations, not meaning. Numbers written as words are not caught (the prompt forbids them). The real-model evaluation needs a configured model and has not been run yet. Anomaly thresholds are conventions, not calibrated on this market.
 * CoinGecko reference prices were deferred from Phase 04 and are not implemented.
 * No net profit is shown until every charge on a route is verified. The shipped tariffs are unverified, and 10 of 17 charges are not published in full by the provider. The Binance limit unit is still undocumented, so every opportunity carries a `LIMIT_UNIT_UNVERIFIED` warning (feasibility report §14).
 * Ingestion runs in the API process: one instance only (ADR 0007). Ad-level history covers 7 days. The opportunity engine runs only while ingestion is on.

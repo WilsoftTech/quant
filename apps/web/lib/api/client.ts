@@ -1,6 +1,10 @@
 import { apiOrigin, publicConfig } from "@/lib/config";
 import type {
   AggregateHistory,
+  AIOutputKind,
+  AIOutputView,
+  AIStatusView,
+  AnomalyView,
   AlertView,
   AnalyticsSummary,
   ApiEnvelope,
@@ -208,6 +212,14 @@ export function createApiClient(baseUrl: string = publicConfig.apiBaseUrl, fetch
     reconciliation: (options?: RequestOptions) =>
       get<ApiEnvelope<ReconciliationView>>("/reconciliation", options),
     portfolio: (options?: RequestOptions) => get<ApiEnvelope<PortfolioView>>("/portfolio", options),
+    aiStatus: (options?: RequestOptions) => get<ApiEnvelope<AIStatusView>>("/ai/status", options),
+    aiOutputs: (kind: AIOutputKind | null = null, limit = 20, options?: RequestOptions) =>
+      get<ApiEnvelope<AIOutputView[]>>(
+        `/ai/outputs?${new URLSearchParams({ limit: String(limit), ...(kind ? { kind } : {}) })}`,
+        options,
+      ),
+    aiAnomalies: (hours = 72, options?: RequestOptions) =>
+      get<ApiEnvelope<AnomalyView[]>>(`/ai/anomalies?hours=${hours}`, options),
     simulationCycles: (id: string, limit = 200, options?: RequestOptions) =>
       get<ApiEnvelope<CycleListView>>(
         `/simulation/runs/${encodeURIComponent(id)}/cycles?limit=${limit}`,

@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 
-import { PlannedFeature } from "@/features/planned/planned-feature";
+import { AiView } from "@/features/ai/ai-view";
 
-export const metadata: Metadata = { title: "AI Intelligence (planned)" };
+export const metadata: Metadata = { title: "AI Intelligence" };
 
 export default function Page() {
-  return <PlannedFeature href="/ai" />;
+  return <AiView />;
 }

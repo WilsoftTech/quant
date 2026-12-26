@@ -20,8 +20,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.domain.currency import get_crypto_asset, get_fiat_currency
 
-APP_VERSION: Final = "0.4.0"
-CURRENT_PHASE: Final = "PHASE_07"
+APP_VERSION: Final = "0.5.0"
+CURRENT_PHASE: Final = "PHASE_08"
 
 #: Hosts the Binance adapter may contact. Prevents a mis-set base URL from sending traffic
 #: (or, in future phases, credentials) to an arbitrary host.
@@ -56,6 +56,30 @@ class Environment(StrEnum):
 class ProviderName(StrEnum):
     MOCK = "mock"
     BINANCE = "binance"
+
+
+class AIProviderName(StrEnum):
+    """Where AI prompts are sent. Ollama runs on the operator's host or network; OpenAI is a
+    cloud service and is used only when chosen explicitly (docs/decisions/0020)."""
+
+    OLLAMA = "ollama"
+    OPENAI = "openai"
+
+
+def is_private_host(host: str | None) -> bool:
+    """Loopback, private-network or link-local address, or ``localhost``."""
+
+    import ipaddress
+
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_private or address.is_link_local
 
 
 class Settings(BaseSettings):
@@ -211,14 +235,36 @@ class Settings(BaseSettings):
     #: its [reconciliation] rules to report open items; without it, the documented defaults.
     ledger_config_file: str | None = None
 
+    # --- AI market intelligence (Phase 08, docs/decisions/0020, 0021) ----------------------
+    #: Kill switch. Off: no model is ever called, and every other feature works unchanged.
+    ai_enabled: bool = False
+    #: ollama (local, default) or openai (cloud: prompts leave the host).
+    ai_provider: AIProviderName = AIProviderName.OLLAMA
+    ai_model: str | None = Field(default=None, max_length=100, pattern=r"^[A-Za-z0-9._:/-]+$")
+    #: Loopback or private-network address only: prompts must stay on the operator's network.
+    ollama_base_url: str = "http://localhost:11434"
+    openai_api_key: SecretStr | None = None
+    ai_request_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
+    #: Upper bound on generated tokens per request (reasoning tokens included where reported).
+    ai_max_output_tokens: int = Field(default=1200, ge=16, le=8000)
+    #: Daily caps (operator time zone), counted from stored outputs so a restart keeps them.
+    ai_max_requests_per_day: int = Field(default=50, ge=1, le=10_000)
+    ai_max_tokens_per_day: int = Field(default=200_000, ge=1000, le=10_000_000)
+    #: Market commentary every N hours on ingestion cycles. 0: only on demand (CLI).
+    ai_commentary_interval_hours: int = Field(default=0, ge=0, le=168)
+    #: Hours of history a commentary or answer is based on.
+    ai_window_hours: int = Field(default=24, ge=1, le=168)
+    ai_output_retention_days: int = Field(default=90, ge=1, le=730)
+    #: Statistical anomaly detection (no model) after each completed hour, on ingestion cycles.
+    anomaly_detection_enabled: bool = False
+    anomaly_baseline_days: int = Field(default=7, ge=2, le=30)
+    #: Robust score (median/MAD) at or above which an hour is anomalous.
+    anomaly_threshold: Decimal = Field(default=Decimal("3.5"), ge=1, le=50)
+    anomaly_retention_days: int = Field(default=90, ge=1, le=730)
+
     # --- Reserved for future phases (inactive) ----------------------------------------
     coingecko_enabled: bool = False
     coingecko_api_key: SecretStr | None = None
-    ai_enabled: bool = False
-    ai_provider: str = "ollama"
-    ai_model: str | None = None
-    ollama_base_url: str = "http://localhost:11434"
-    openai_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
     google_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
@@ -342,6 +388,21 @@ class Settings(BaseSettings):
             raise ValueError(f"Unknown timezone {value!r}") from exc
         return value
 
+    @field_validator("ollama_base_url")
+    @classmethod
+    def _validate_ollama_url(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if parts.scheme not in {"http", "https"} or not parts.hostname:
+            raise ValueError("OLLAMA_BASE_URL must be an http(s) URL")
+        if not is_private_host(parts.hostname):
+            raise ValueError(
+                "OLLAMA_BASE_URL must be a loopback or private-network address: prompts must "
+                "not leave the operator's network (use AI_PROVIDER=openai for a cloud model)."
+            )
+        if parts.path not in {"", "/"} or parts.query or parts.fragment or parts.username:
+            raise ValueError("OLLAMA_BASE_URL must not contain a path, query or credentials")
+        return value.rstrip("/")
+
     @field_validator("binance_public_base_url", "binance_sapi_base_url")
     @classmethod
     def _validate_binance_url(cls, value: str) -> str:
@@ -418,6 +479,34 @@ class Settings(BaseSettings):
                 parse_keys(self.ledger_encryption_keys.get_secret_value())
             except FieldProtectionError as exc:
                 errors.append(f"LEDGER_ENCRYPTION_KEYS: {exc}")
+        if self.ai_enabled:
+            if self.database_url is None:
+                errors.append("AI_ENABLED=true requires DATABASE_URL (outputs and daily caps).")
+            if self.ai_model is None:
+                errors.append("AI_ENABLED=true requires AI_MODEL (no default model is assumed).")
+            if self.ai_provider is AIProviderName.OPENAI and self.openai_api_key is None:
+                errors.append("AI_PROVIDER=openai requires OPENAI_API_KEY.")
+        if self.ai_provider is AIProviderName.OLLAMA and self.ai_model is not None:
+            from app.providers.ai.ollama import is_cloud_model
+
+            if is_cloud_model(self.ai_model):
+                errors.append(
+                    "AI_MODEL names an Ollama cloud model: the local server would forward the "
+                    "prompts to Ollama's cloud. Use a local model."
+                )
+        if self.ai_commentary_interval_hours and not self.ingestion_enabled:
+            errors.append(
+                "AI_COMMENTARY_INTERVAL_HOURS requires INGESTION_ENABLED=true (it runs on "
+                "ingestion cycles); use the AI CLI for commentary on demand."
+            )
+        if self.anomaly_detection_enabled:
+            if not self.ingestion_enabled:
+                errors.append(
+                    "ANOMALY_DETECTION_ENABLED=true requires INGESTION_ENABLED=true (it runs on "
+                    "ingestion cycles); use the AI CLI to detect over stored history."
+                )
+            if self.database_url is None:
+                errors.append("ANOMALY_DETECTION_ENABLED=true requires DATABASE_URL.")
         if (self.alert_quiet_hours_start is None) is not (self.alert_quiet_hours_end is None):
             errors.append("ALERT_QUIET_HOURS_START and ALERT_QUIET_HOURS_END go together.")
 

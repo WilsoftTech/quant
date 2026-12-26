@@ -1,4 +1,4 @@
-# System Architecture (Phase 07)
+# System Architecture (Phase 08)
 
 ## 1. Shape: a modular monolith
 
@@ -15,16 +15,20 @@
    │                  costs/ (tariff store, imports, reviews, simulator),
    │                  opportunities/ (engine, repository, views),
    │                  simulation/ (Phase 06), ledger/ (Phase 07: files,
-   │                  repository, sync, views)
+   │                  repository, sync, views), ai/ (Phase 08: facts,
+   │                  prompts, intelligence and anomaly services, evaluation)
    ├─ providers/      MarketDataProvider contract
    │    ├─ mock.py        deterministic simulation (explicit opt-in)
    │    ├─ binance/       public P2P Skill endpoints (read-only)
    │    └─ binance_account/  AccountHistoryProvider: two signed read-only
    │                         GETs, loaded by the operator CLI only (ADR 0018)
+   │    └─ ai/            TextModel: Ollama (local, default) or OpenAI
+   │                      Responses (explicit), one prompt in, text out (ADR 0020)
    ├─ domain/         pure financial model: Decimal, Money, rates, directions,
    │                  tariffs, profitability gate, opportunity evaluation and
    │                  lifecycle, merchant score, simulation, ledger,
-   │                  reconciliation, portfolio valuation
+   │                  reconciliation, portfolio valuation, robust anomaly
+   │                  statistics, fact sheets and the number guard
    └─ database/       SQLAlchemy 2 (sync engine, psycopg 3) + Alembic
           │
           ▼
@@ -216,6 +220,25 @@ API (GET only): /ledger/trial-balance · /ledger/entries · /ledger/cycles · /r
 * **The portfolio** values holdings at the conservative bid of the running ingestion service's latest live snapshots ([ADR 0019](../decisions/0019-portfolio-valuation-conservative-bid.md)). Without them the value is `UNKNOWN`. Every ledger response is labelled `books: REAL`. The `PAPER` tables are separate.
 * **Writes take a transaction-level advisory lock**, so two CLI runs cannot interleave.
 
+## 6f. AI intelligence and anomalies (Phase 08)
+
+```text
+ingestion cycle ──listener──▶ AnomalyService (once per completed hour; no model)
+                                 └─ hourly aggregates (SQL) ─▶ detect_anomalies (domain) ─▶ anomalies
+                ──listener──▶ IntelligenceService.on_cycle ─▶ background task, when commentary is due
+operator CLI (scripts.ai ask / commentary / eval) ──▶ IntelligenceService
+     FactSource ─▶ FactSheet [F1..Fn] (aggregates, gross spreads, opportunities, anomalies)
+          │  select_facts (keywords; no match → "not in the data", no model call)
+          ▼
+     TextModel.complete ──▶ verify_output (numbers ⊆ cited facts) ──▶ ai_outputs (every call)
+API (GET only): /ai/status · /ai/outputs · /ai/outputs/{id} · /ai/anomalies
+```
+
+* **Facts in, words out** ([ADR 0020](../decisions/0020-ai-provider-data-sharing-and-guardrails.md)). The model sees only the fact sheet: no ad rows, pseudonyms, ledger or net figures. A text is shown only if every number in it matches a fact cited in the same sentence. Otherwise it is stored as `REJECTED`, and its text is never served.
+* **No actions.** `services/ai` imports no alerting, simulation, ledger, cost or market-data provider code (tested). Questions come only from the CLI.
+* **Off by default and contained.** With `AI_ENABLED=false`, no client or model exists and no listener is registered. Model calls run in a background task with a timeout, one at a time, under daily caps counted from storage, so they never delay ingestion.
+* **Anomalies are statistics** ([ADR 0021](../decisions/0021-statistical-anomaly-detection.md)): median/MAD scores against a 7-day hourly baseline, deterministic, idempotent per hour, and independent of `AI_ENABLED`.
+
 ## 7. Frontend
 
 * App Router with `cacheComponents` enabled. Pages are static shells, and live system data is fetched client-side from the API (`lib/api/client.ts`) with timeouts and abort handling.
@@ -228,6 +251,7 @@ API (GET only): /ledger/trial-balance · /ledger/entries · /ledger/cycles · /r
 * **Phase 05.** `/alerts` polls `/notifications/status`, `/notifications/deliveries` and `/alerts?state=all` every 30 s: rules in effect, delivery counters, every decision with its reason, and provider alerts.
 * **Phase 06.** `/paper-trading` polls `/simulation/paper` and `/simulation/runs` every 60 s and loads the picked run (refreshed while it runs): metrics, equity curve, cost breakdown, assumptions, sensitivity, cycles and limitations, all labelled `PAPER`.
 * **Phase 07.** `/portfolio` polls `/portfolio` every 60 s: capital (or *Incomplete*), holdings with shares, the valuation with its price source and depth warning, clearing, realised results and costs. `/transactions` (every 60 s) shows the trial balance, open reconciliation exceptions, trade cycles and the journal with an account filter. Both are labelled *Real books*, and neither shows personal data.
+* **Phase 08.** `/ai` polls `/ai/status`, `/ai/outputs` and `/ai/anomalies` every 60 s. It shows whether prompts go to a local or a cloud host, the anomalies (labelled *Statistical · no AI*), and commentary and answers labelled *AI-generated · not financial advice*, each with its cited facts and source records. It has no input: questions are asked from the CLI.
 * Planned sections render an explicit "Planned · Phase N" page with no data.
 
 ## 8. Runtime and deployment (current)

@@ -1,4 +1,4 @@
-"""Guards that the platform has no financial mutation capability (Phases 01-07)."""
+"""Guards that the platform has no financial mutation capability (Phases 01-08)."""
 
 from __future__ import annotations
 
@@ -48,11 +48,13 @@ def test_market_data_providers_never_call_signed_or_write_endpoints() -> None:
     assert paths
     assert all(p.startswith("/bapi/c2c/v1/public/c2c/agent/") for p in paths)
 
-    signed = APP_DIR / "providers" / "binance_account"
+    # Excluded: the signed read-only client (tested below) and the AI text-model adapters, which
+    # are not market-data providers and must POST to a model API (test_ai_safety.py pins them).
+    excluded = (APP_DIR / "providers" / "binance_account", APP_DIR / "providers" / "ai")
     source = "\n".join(
         p.read_text(encoding="utf-8")
         for p in (APP_DIR / "providers").rglob("*.py")
-        if signed not in p.parents
+        if not any(folder in p.parents for folder in excluded)
     )
     for forbidden in (".post(", ".put(", ".patch(", ".delete(", "hmac", "X-MBX-APIKEY"):
         assert forbidden not in source, forbidden

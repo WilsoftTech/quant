@@ -1184,3 +1184,112 @@ export interface PortfolioView {
   valuation_data_mode: DataMode | null;
   limitations: string[];
 }
+
+// --- AI market intelligence (Phase 08) -------------------------------------------------
+
+export type AIOutputKind = "COMMENTARY" | "ANSWER";
+export type AIOutputStatus = "VERIFIED" | "NOT_IN_DATA" | "REJECTED" | "FAILED";
+export type FactTopic = "WINDOW" | "PRICE" | "LIQUIDITY" | "SPREAD" | "UPTIME" | "OPPORTUNITY" | "ANOMALY";
+export type AnomalyKind =
+  | "PRICE_OUTLIER"
+  | "SPREAD_OUTLIER"
+  | "LIQUIDITY_DROP"
+  | "PROVIDER_INSTABILITY"
+  | "MERCHANT_SHARE_SHIFT";
+export type AnomalySeverity = "MEDIUM" | "HIGH";
+
+export interface AIStatusView {
+  label: string;
+  enabled: boolean;
+  storage_configured: boolean;
+  provider: "ollama" | "openai";
+  model: string | null;
+  local: boolean;
+  destination: string;
+  data_sharing: string;
+  requests_today: number | null;
+  tokens_today: number | null;
+  max_requests_per_day: number;
+  max_tokens_per_day: number;
+  max_output_tokens: number;
+  timeout_seconds: number;
+  window_hours: number;
+  commentary_interval_hours: number;
+  last_error: string | null;
+  anomaly_detection_enabled: boolean;
+  anomaly_threshold: string;
+  anomaly_baseline_days: number;
+  last_detected_hour: string | null;
+  prompt_versions: string[];
+}
+
+export interface SourceRef {
+  ref: string;
+  kind: string;
+  id: string;
+}
+
+export interface FactView {
+  id: string;
+  topic: FactTopic;
+  label: string;
+  value: string;
+  unit: string | null;
+  sources: SourceRef[];
+}
+
+export interface AIVerificationView {
+  status: string;
+  reasons: string[];
+  invented_numbers: string[];
+  miscited_numbers: string[];
+  unknown_citations: string[];
+}
+
+export interface AIOutputView {
+  label: string;
+  id: string;
+  kind: AIOutputKind;
+  status: AIOutputStatus;
+  created_at: string;
+  provider: string;
+  model: string;
+  local: boolean;
+  prompt_version: string;
+  question: string | null;
+  text: string | null;
+  data_mode: DataMode;
+  window_start: string;
+  window_end: string;
+  facts: FactView[];
+  cited_fact_ids: string[];
+  verification: AIVerificationView | null;
+  error_code: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  latency_ms: number | null;
+  model_called: boolean;
+  fact_sheet_sha256: string;
+}
+
+export interface AnomalyView {
+  id: string;
+  kind: AnomalyKind;
+  severity: AnomalySeverity;
+  series: string;
+  payment_method_id: string | null;
+  direction: TradeDirection | null;
+  buy_method: string | null;
+  sell_method: string | null;
+  bucket_start: string;
+  value: string;
+  baseline_median: string;
+  baseline_mad: string;
+  score: string;
+  threshold: string;
+  baseline_points: number;
+  provider_id: string;
+  data_mode: DataMode;
+  pair: string;
+  detected_at: string;
+}

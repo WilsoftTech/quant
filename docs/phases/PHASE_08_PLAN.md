@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Status | **Planned, not approved.** |
+| Status | **Approved 2026-12-26 and implemented** ([report](PHASE_08_IMPLEMENTATION_REPORT.md)). Operator choices: questions from the CLI only; OpenAI as the cloud provider. |
 | Depends on | Phase 02–04 (data and views); Phase 07 optional (portfolio context) |
-| UI section | `/ai` (currently "Planned · Phase 08") |
+| UI section | `/ai` |
 | Config already reserved | `AI_ENABLED`, `AI_PROVIDER`, `AI_MODEL`, `OLLAMA_BASE_URL`, cloud provider keys |
 | Ends with | `docs/phases/PHASE_08_IMPLEMENTATION_REPORT.md` |
 

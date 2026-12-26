@@ -7,7 +7,7 @@ advertisements. A test enforces that only GET routes exist.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated
@@ -26,6 +26,7 @@ from app.domain.notification import DeliveryStatus
 from app.domain.profitability import P2PRole, ResolvedCosts
 from app.domain.provider import DataFreshness, DataMode, ProviderHealth
 from app.domain.strategy import RunKind
+from app.schemas.ai import AIOutputView, AIStatusView, AnomalyView
 from app.schemas.analytics import AggregateHistory, AnalyticsSummary
 from app.schemas.common import ApiResponse, envelope
 from app.schemas.costs import CostProfileOverview, CostSimulationView, TariffDetail
@@ -67,6 +68,8 @@ from app.schemas.simulation import (
     StrategyView,
 )
 from app.schemas.system import IntegrationStatus, SafetyStatus, SystemInfo
+from app.services.ai.repository import AIRepository, OutputKind, OutputStatus
+from app.services.ai.views import ai_status, anomaly_view, output_view
 from app.services.costs.views import cost_profile_overview, cost_simulation, tariff_detail
 from app.services.ingestion.repository import HISTORY_MAX_POINTS, IngestionRepository
 from app.services.ingestion.views import (
@@ -161,9 +164,9 @@ async def system_info(container: Container) -> ApiResponse[SystemInfo]:
     active = container.registry.active()
     reserved = [
         ("coingecko", "DEFERRED"),  # optional in Phase 04; deferred by the operator
-        ("ai_intelligence", "PHASE_08"),
         ("merchant_automation", "PHASE_09"),
     ]
+    intelligence = container.intelligence
     info = SystemInfo(
         name=settings.app_name,
         version=APP_VERSION,
@@ -181,6 +184,13 @@ async def system_info(container: Container) -> ApiResponse[SystemInfo]:
                 name="telegram_alerts",
                 status="active" if container.alerts.enabled else "disabled",
                 planned_phase="PHASE_05",
+            ),
+            IntegrationStatus(
+                name="ai_intelligence",
+                status="active"
+                if intelligence is not None and intelligence.enabled
+                else "disabled",
+                planned_phase="PHASE_08",
             ),
             *(
                 IntegrationStatus(name=name, status="reserved_inactive", planned_phase=phase)
@@ -872,3 +882,109 @@ async def get_portfolio(container: Container) -> ApiResponse[PortfolioView]:
         stale_after_seconds=container.settings.ingestion_stale_after,
     )
     return envelope(view, data_mode=view.valuation_data_mode)
+
+
+# ----------------------------------------------------------------------------------------
+# AI market intelligence (Phase 08). Read only: questions are asked through the operator CLI.
+# ----------------------------------------------------------------------------------------
+
+OutputId = OpportunityId
+
+
+def _ai_repository(container: Container) -> AIRepository:
+    if container.ai_repository is None:
+        raise AppError(
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "AI storage is not configured (DATABASE_URL is not set).",
+            status_code=503,
+        )
+    return container.ai_repository
+
+
+@router.get(
+    "/ai/status",
+    response_model=ApiResponse[AIStatusView],
+    tags=["ai"],
+    summary="Whether AI is on, where prompts go, daily caps and usage, anomaly detection",
+    responses=_STORAGE_ERRORS,
+)
+async def get_ai_status(container: Container) -> ApiResponse[AIStatusView]:
+    intelligence = container.intelligence
+    usage = None
+    if intelligence is not None and intelligence.enabled:
+        usage = await _read_async(intelligence.usage_today)
+    status = ai_status(
+        container.settings,
+        intelligence,
+        container.anomalies,
+        usage,
+        storage_configured=container.ai_repository is not None,
+    )
+    return envelope(status)
+
+
+async def _read_async[T](call: Callable[[], Awaitable[T]]) -> T:
+    try:
+        return await call()
+    except SQLAlchemyError as exc:
+        logger.warning("storage read failed", extra={"error_class": type(exc).__name__})
+        raise AppError(
+            ErrorCode.SERVICE_UNAVAILABLE, "AI storage is unavailable.", status_code=503
+        ) from exc
+
+
+@router.get(
+    "/ai/outputs",
+    response_model=ApiResponse[list[AIOutputView]],
+    tags=["ai"],
+    summary="Stored AI commentary and answers, newest first (rejected text is never returned)",
+    responses=_STORAGE_ERRORS,
+)
+async def list_ai_outputs(
+    container: Container,
+    kind: OutputKind | None = None,
+    include_rejected: bool = False,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> ApiResponse[list[AIOutputView]]:
+    repository = _ai_repository(container)
+    statuses = None if include_rejected else [OutputStatus.VERIFIED, OutputStatus.NOT_IN_DATA]
+    items = await _read(lambda: repository.list_outputs(limit=limit, kind=kind, statuses=statuses))
+    return envelope([output_view(item) for item in items])
+
+
+@router.get(
+    "/ai/outputs/{output_id}",
+    response_model=ApiResponse[AIOutputView],
+    tags=["ai"],
+    summary="One AI output with its whole fact sheet and verification result",
+    responses=_STORAGE_LOOKUP_ERRORS,
+)
+async def get_ai_output(output_id: OutputId, container: Container) -> ApiResponse[AIOutputView]:
+    repository = _ai_repository(container)
+    item = await _read(lambda: repository.get_output(output_id))
+    if item is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Unknown AI output.", status_code=404)
+    return envelope(output_view(item, all_facts=True), data_mode=item.sheet.data_mode)
+
+
+@router.get(
+    "/ai/anomalies",
+    response_model=ApiResponse[list[AnomalyView]],
+    tags=["ai"],
+    summary="Statistically unusual hours (no model involved), newest first",
+    responses=_STORAGE_ERRORS,
+)
+async def list_anomalies(
+    container: Container,
+    hours: Annotated[int, Query(ge=1, le=24 * 30)] = 72,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> ApiResponse[list[AnomalyView]]:
+    repository = _ai_repository(container)
+    provider = container.registry.active()
+    since = container.ingestion.now() - timedelta(hours=hours)
+    items = await _read(
+        lambda: repository.list_anomalies(
+            since=since, limit=limit, provider_id=provider.provider_id
+        )
+    )
+    return envelope([anomaly_view(item) for item in items], data_mode=provider.data_mode)

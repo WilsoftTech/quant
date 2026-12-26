@@ -102,9 +102,9 @@ export const NAV_ITEMS: readonly NavItem[] = [
     href: "/ai",
     label: "AI Intelligence",
     icon: BrainCircuit,
-    availability: "planned",
+    availability: "available",
     phase: "Phase 08",
-    description: "AI-assisted market commentary and anomaly detection.",
+    description: "Statistical anomalies and AI commentary grounded in stored facts; never advice.",
   },
   {
     href: "/settings",

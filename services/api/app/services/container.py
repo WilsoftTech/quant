@@ -9,6 +9,9 @@ import httpx
 from app.core.config import Settings
 from app.database.session import Database
 from app.domain.reconciliation import ReconciliationRules
+from app.services.ai.factory import build_ai_client, build_ai_services
+from app.services.ai.repository import AIRepository
+from app.services.ai.service import AnomalyService, IntelligenceService
 from app.services.costs.repository import CostRepository
 from app.services.costs.service import CostService
 from app.services.health_records import make_health_recorder
@@ -22,7 +25,7 @@ from app.services.notifications.repository import NotificationRepository
 from app.services.notifications.service import AlertService, build_alert_service
 from app.services.opportunities.repository import OpportunityRepository
 from app.services.opportunities.service import OpportunityService, build_opportunity_service
-from app.services.provider_registry import ProviderRegistry, build_registry
+from app.services.provider_registry import ProviderRegistry, build_registry, configured_pairs
 from app.services.simulation.paper import PaperTradingService, build_paper_service
 from app.services.simulation.repository import SimulationRepository
 
@@ -48,6 +51,13 @@ class AppContainer:
     reconciliation_rules: ReconciliationRules = field(default_factory=ReconciliationRules)
     #: Outbound client for the alert channel (separate from the market-data providers).
     alert_client: httpx.AsyncClient | None = None
+    #: AI market intelligence (Phase 08). Nothing else depends on it: AI_ENABLED=false (the
+    #: kill switch) leaves every other feature unchanged.
+    intelligence: IntelligenceService | None = None
+    anomalies: AnomalyService | None = None
+    ai_repository: AIRepository | None = None
+    #: Outbound client for model calls only (separate from market data and alerts).
+    ai_client: httpx.AsyncClient | None = None
 
     async def start(self) -> None:
         await self.alerts.start()
@@ -57,11 +67,15 @@ class AppContainer:
 
     async def aclose(self) -> None:
         await self.ingestion.stop()
+        if self.intelligence is not None:
+            await self.intelligence.stop()
         await self.opportunities.stop()
         await self.paper.stop()
         await self.alerts.stop()
         if self.alert_client is not None:
             await self.alert_client.aclose()
+        if self.ai_client is not None:
+            await self.ai_client.aclose()
         await self.registry.aclose()
         if self.db is not None:
             self.db.dispose()
@@ -114,6 +128,21 @@ def build_container(
     )
     simulation_repository = SimulationRepository(db) if db is not None else None
     paper = build_paper_service(settings, ingestion, costs, simulation_repository)
+    active = registry.active()
+    ai_client = build_ai_client(settings, transport)
+    ai_repository, intelligence, anomalies = build_ai_services(
+        settings,
+        db=db,
+        client=ai_client,
+        provider_id=active.provider_id,
+        data_mode=active.data_mode,
+        pair=configured_pairs(settings)[0],
+    )
+    # Registered after the engine, alerts and paper trading: AI reads what they stored.
+    if anomalies.enabled or intelligence.enabled:
+        ingestion.add_cycle_listener(anomalies.on_cycle)
+    if intelligence.enabled and settings.ai_commentary_interval_hours:
+        ingestion.add_cycle_listener(intelligence.on_cycle)
     return AppContainer(
         ledger_repository=LedgerRepository(db) if db is not None else None,
         reconciliation_rules=reconciliation_rules(settings),
@@ -130,6 +159,10 @@ def build_container(
         simulation_repository=simulation_repository,
         paper=paper,
         alert_client=alert_client,
+        intelligence=intelligence,
+        anomalies=anomalies,
+        ai_repository=ai_repository,
+        ai_client=ai_client,
     )
 
 

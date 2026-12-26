@@ -40,7 +40,7 @@ describe("AppShell", () => {
     for (const item of NAV_ITEMS) {
       expect(within(nav).getByRole("link", { name: new RegExp(item.label) })).toHaveAttribute("href", item.href);
     }
-    expect(within(nav).getAllByText("Planned")).toHaveLength(
+    expect(within(nav).queryAllByText("Planned")).toHaveLength(
       NAV_ITEMS.filter((item) => item.availability === "planned").length,
     );
     expect(within(nav).getByRole("link", { name: /Overview/ })).toHaveAttribute("aria-current", "page");
