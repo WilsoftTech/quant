@@ -57,3 +57,11 @@ Accepted together with ADR 0022 when the operator approved Phase 09 on 2026-12-2
 ## Revisit when
 * A second operator is needed (Phase 10).
 * Confirmations must happen away from the host (for example on a phone). That needs option A or B, with WebAuthn.
+
+## As built in Phase 09 (mock-only, 2026-12-26)
+* TOTP is in `app/domain/totp.py` (standard library only; RFC 4226 and RFC 6238 vectors tested). The vault is in `app/services/merchant/mfa.py`: scrypt n = 2^17, r = 8, p = 1 with a random 16-byte salt, Fernet from `cryptography`. Passphrases have at least 12 characters. No dependency was added.
+* The operator record is the `merchant_operators` table (migration `0009_merchant_actions`). A partial unique index allows one active operator. A trigger keeps the enrolment immutable, lets TOTP steps only increase, and refuses deletes. The migration refuses a KDF weaker than n = 2^14 (the value the tests use).
+* Confirming consumes the TOTP step and moves the action to `CONFIRMED` in **one transaction**, so a used code can never confirm a second action, and a refused confirm does not consume the code.
+* Clearing the kill switch and emergency offline both need the passphrase and a code. Setting the kill switch needs neither, so stopping is never harder than starting.
+* The enrolled operator is checked at each confirm (settings cannot read the database). The CLI refuses to run as POSIX root, and `MERCHANT_ACTIONS_ENABLED=true` is refused with `APP_ENV=test`. Host hardening (key-only SSH, no password logins) remains host configuration.
+

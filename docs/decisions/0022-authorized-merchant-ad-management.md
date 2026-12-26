@@ -30,7 +30,7 @@ The risk is new in kind. Every earlier phase could at worst show a wrong number.
 
 The status values are numbers whose meaning is conflicting in the documentation. They are taken only from the live read check (§9, gate 4), never from the Skill text.
 
-**Reads:** `ads/listWithPagination`, `ads/getDetailByNo`, `orderMatch/listOrders`, `orderMatch/getUserOrderDetail`, and the existing `account/apiRestrictions` key check.
+**Reads:** `ads/listWithPagination`, `ads/getDetailByNo`, `orderMatch/listOrders`, `orderMatch/getUserOrderDetail`, and the existing `account/apiRestrictions` key check. The Phase 09 build implements only the ad reads and the key check; the order reads are not built (§10).
 
 **Excluded, with no code:**
 * `ads/post` (new ads);
@@ -83,14 +83,14 @@ A price change is **one proposal** with three sends, in this order. Any failed c
 5. **Post-publish check and fail-safe.**
    * After Online is sent, the system re-reads the ad.
    * If the price differs from the confirmed price, or the status is not Online, or the read fails, it **immediately sends Offline** (the only write the system sends without a fresh confirmation; it is covered by the original one).
-   * It then records `FAILSAFE_OFFLINE` and raises an operator alert (the Phase 05 Telegram channel when configured).
+   * It then records `FAILSAFE_OFFLINE` and raises an operator alert: a CRITICAL log line and a non-zero CLI exit. If the Offline itself cannot be confirmed, the outcome is `FAILSAFE_FAILED`, the kill switch is set automatically, and the CLI tells the operator to take the ad offline in the Binance app. A Telegram alert is not wired yet (§10).
 6. **Unknown results.** A timeout or 5xx on any write is `UNKNOWN`. The system then re-reads the ad:
    * If the read shows it online at an unconfirmed price, it sends Offline.
    * In every other case it stops.
    * It never resends an unknown write automatically.
 7. **Concurrency.**
-   * States: `PROPOSED → CONFIRMED → TAKING_OFFLINE → REPRICING → VERIFYING → PUBLISHING → (PUBLISHED | HELD_OFFLINE | FAILSAFE_OFFLINE | REJECTED | UNKNOWN)`, plus `PROPOSED → EXPIRED | CANCELLED`.
-   * Each transition takes a row lock. One proposal may be in flight per ad, and one per operator.
+   * States: `PROPOSED → CONFIRMED → TAKING_OFFLINE → REPRICING → VERIFYING → PUBLISHING → (PUBLISHED | HELD_OFFLINE | FAILSAFE_OFFLINE | REJECTED | UNKNOWN)`, plus `PROPOSED → EXPIRED | CANCELLED`. The states as built are listed in §10.
+   * Each transition takes a row lock. One proposal may be open per ad, and one reprice may be in flight at a time (there is one operator).
    * A second confirm, a replay or a parallel send fails (tested).
 8. **Audit log.** Append-only (the migration 0004 `reject_history_change` trigger). It records every step and every read used for a decision:
    * who acted, and when;
@@ -172,3 +172,21 @@ The operator approved Phase 09 on 2026-12-26, and AGENTS.md §3 now carries the 
 * Binance publishes these endpoints in its formal developer reference, or changes or withdraws them.
 * The floating-price unit or the quantity semantics are verified (candidates for a further ADR).
 * Phase 10 adds multi-user tenancy: per-tenant keys, confirmation and review.
+
+## 10. As built in Phase 09 (mock-only, 2026-12-26)
+The Phase 09 build follows §1–§9 with the refinements below. Nothing here relaxes a rule above. Report: [PHASE_09_IMPLEMENTATION_REPORT.md](../phases/PHASE_09_IMPLEMENTATION_REPORT.md).
+
+* **The live gate is in code.** `LIVE_SEND_GATES_MET` in `app/providers/binance_merchant/client.py` is `False`. `writes_allowed()` needs it, `MERCHANT_LIVE_SEND_ACKNOWLEDGED=true` and `MERCHANT_DRY_RUN=false`; nothing else can create a client that sends a write. Flipping the constant is a reviewed code change, made only after every gate in §9 is recorded as met.
+* **States as built** (frozen in migration `0009_merchant_actions`, enforced by a trigger):
+  * In flight: `CONFIRMED`, `TAKING_OFFLINE`, `REPRICING`, `VERIFYING`, `PUBLISHING`, `CHECKING` (post-publish read), `FAILSAFE` (Offline being sent).
+  * Final: `PUBLISHED`, `REPRICED_OFFLINE` (a reprice of an ad that was already offline, left offline), `OFFLINE_DONE`, `DRY_RUN_DONE`, `HELD_OFFLINE`, `ABORTED` (a pre-send check failed and nothing was sent), `REJECTED`, `EXPIRED`, `CANCELLED`.
+  * Needing the operator: `UNKNOWN`, `FAILSAFE_OFFLINE` and `FAILSAFE_FAILED` stay open until `resolve` records a note (state `RESOLVED`). They block a new reprice of the same ad.
+  * A run that dies mid-flight (process killed, database lost) is closed with `recover`, after the validity window: `CONFIRMED → ABORTED` (nothing was sent), `FAILSAFE → FAILSAFE_FAILED`, any other in-flight state `→ UNKNOWN`. `recover` never sends anything.
+* **Emergency offline** (`propose offline` + `confirm`) needs the passphrase and a TOTP code, like every action. It sets the kill switch **before** it is stored, so a reprice running at the same time stops at its next check instead of publishing. It is not blocked by the kill switch, the daily cap, the minimum interval or an open reprice, and it is exempt from both unique indexes. If its Offline is refused (`REJECTED`) or cannot be confirmed (`UNKNOWN`), nothing is retried and the operator must use the Binance app. The Binance app stays the first emergency path.
+* **Kill switch.** It starts **on** (the migration inserts it set). Setting it needs no authentication; clearing it needs the passphrase and a TOTP code. A failed read counts as on.
+* **Enrolled operator.** Settings cannot read the database, so the enrolled operator (ADR 0023) is checked at every proposal confirmation rather than at startup. Without one, nothing can be confirmed.
+* **Stored prices.** The database returns `NUMERIC(38,18)` values at scale 18. Execution therefore uses the price exactly as proposed, taken from the stored request body, and refuses (`ABORTED`, `STORED_PRICE_MISMATCH`) if it differs from the numeric column. This keeps the body hash and the precision rule exact.
+* **Strict parsing of ads.** `tradeType` must be the string `BUY` or `SELL` (an integer encoding is refused until gate 4 settles it), `advStatus` and `priceType` must be integers, and a price must be a string, never a JSON float. Status codes are read only from `MERCHANT_STATUS_ONLINE_CODE` and `MERCHANT_STATUS_OFFLINE_CODE`; while they are unset every status reads `UNKNOWN` and no action runs.
+* **Signing.** The query string is signed in insertion order with HMAC-SHA256 (P2P Skill `authentication.md`); business fields go in a JSON body. **Whether Binance includes the JSON body in the signature is UNKNOWN**: it is part of gate 4.
+* **Not built:** the order reads of §1, order follow-up reminders, and the Telegram alert of §3.5. Each is listed as an unmet prerequisite in the report.
+

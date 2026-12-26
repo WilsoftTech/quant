@@ -20,8 +20,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.domain.currency import get_crypto_asset, get_fiat_currency
 
-APP_VERSION: Final = "0.5.0"
-CURRENT_PHASE: Final = "PHASE_08"
+APP_VERSION: Final = "0.6.0"
+CURRENT_PHASE: Final = "PHASE_09"
 
 #: Hosts the Binance adapter may contact. Prevents a mis-set base URL from sending traffic
 #: (or, in future phases, credentials) to an arbitrary host.
@@ -264,6 +264,40 @@ class Settings(BaseSettings):
     anomaly_threshold: Decimal = Field(default=Decimal("3.5"), ge=1, le=50)
     anomaly_retention_days: int = Field(default=90, ge=1, le=730)
 
+    # --- Merchant ad management (Phase 09, docs/decisions/0022, 0023) ----------------------
+    #: Off by default. On, the operator CLI (scripts.merchant) may propose and confirm ad
+    #: actions on the operator's own merchant account. The API process never loads it.
+    merchant_actions_enabled: bool = False
+    #: On by default: the whole flow runs against reads and logs each write it would send.
+    merchant_dry_run: bool = True
+    #: Must also be true for any real write, and is honoured only once every live-send gate of
+    #: ADR 0022 §9 is met (see ``app.providers.binance_merchant.client.LIVE_SEND_GATES_MET``).
+    merchant_live_send_acknowledged: bool = False
+    #: A dedicated key, separate from BINANCE_API_KEY: reading plus the ad-write permission
+    #: only, IP-restricted, never withdrawal or transfer.
+    binance_merchant_api_key: SecretStr | None = None
+    binance_merchant_api_secret: SecretStr | None = None
+    #: The permission flag Binance names for P2P ad writes. UNKNOWN until a real key shows it;
+    #: empty, any flag beyond reading makes the key unsafe (fail closed).
+    merchant_key_write_permission: str | None = Field(
+        default=None, pattern=r"^(enable|permits)[A-Za-z]{2,60}$"
+    )
+    #: Binance advStatus numbers for Online and Offline. The Skill's files conflict (2 or 3 for
+    #: Offline), so they are configured from the verified read check. Empty: every status reads
+    #: as UNKNOWN and no action can proceed.
+    merchant_status_online_code: int | None = Field(default=None, ge=0, le=99)
+    merchant_status_offline_code: int | None = Field(default=None, ge=0, le=99)
+    #: Guardrails (ADR 0022 §4), in basis points of the reference price.
+    merchant_max_price_deviation_bps: Decimal = Field(default=Decimal(150), gt=0, le=500)
+    merchant_max_undercut_bps: Decimal = Field(default=Decimal(25), ge=0, le=100)
+    merchant_max_price_step_bps: Decimal = Field(default=Decimal(100), gt=0, le=300)
+    #: Reprices that reach Binance per day (APP_TIMEZONE), and the minimum gap per ad.
+    merchant_daily_action_cap: int = Field(default=10, ge=1, le=50)
+    merchant_min_interval_seconds: int = Field(default=60, ge=30, le=3600)
+    #: How long a proposal may be confirmed and executed.
+    merchant_proposal_validity_seconds: int = Field(default=120, ge=30, le=300)
+    merchant_request_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
+
     # --- Reserved for future phases (inactive) ----------------------------------------
     coingecko_enabled: bool = False
     coingecko_api_key: SecretStr | None = None
@@ -285,6 +319,8 @@ class Settings(BaseSettings):
         "groq_api_key",
         "advertiser_pseudonym_key",
         "ledger_encryption_keys",
+        "binance_merchant_api_key",
+        "binance_merchant_api_secret",
         mode="before",
     )
     @classmethod
@@ -304,6 +340,9 @@ class Settings(BaseSettings):
         "paper_strategy_version",
         "paper_assumptions_file",
         "ledger_config_file",
+        "merchant_key_write_permission",
+        "merchant_status_online_code",
+        "merchant_status_offline_code",
         mode="before",
     )
     @classmethod
@@ -509,6 +548,7 @@ class Settings(BaseSettings):
                 )
             if self.database_url is None:
                 errors.append("ANOMALY_DETECTION_ENABLED=true requires DATABASE_URL.")
+        errors.extend(self._merchant_problems())
         if (self.alert_quiet_hours_start is None) is not (self.alert_quiet_hours_end is None):
             errors.append("ALERT_QUIET_HOURS_START and ALERT_QUIET_HOURS_END go together.")
 
@@ -539,6 +579,62 @@ class Settings(BaseSettings):
         if errors:
             raise ValueError("Unsafe configuration:\n- " + "\n- ".join(errors))
         return self
+
+    def _merchant_problems(self) -> list[str]:
+        """Phase 09 (ADR 0022): ad actions are opt-in, never with mock data or in tests."""
+
+        from app.domain.merchant_actions import FORBIDDEN_KEY_FLAGS
+
+        errors: list[str] = []
+        online, offline = self.merchant_status_online_code, self.merchant_status_offline_code
+        if (online is None) is not (offline is None):
+            errors.append(
+                "MERCHANT_STATUS_ONLINE_CODE and MERCHANT_STATUS_OFFLINE_CODE go together."
+            )
+        elif online is not None and online == offline:
+            errors.append("MERCHANT_STATUS_ONLINE_CODE and _OFFLINE_CODE must differ.")
+        if self.merchant_key_write_permission in FORBIDDEN_KEY_FLAGS:
+            errors.append(
+                "MERCHANT_KEY_WRITE_PERMISSION names a withdrawal, transfer or trading "
+                "permission: the merchant key must never hold it."
+            )
+        if self.merchant_actions_enabled:
+            if self.binance_merchant_api_key is None or self.binance_merchant_api_secret is None:
+                errors.append(
+                    "MERCHANT_ACTIONS_ENABLED=true requires BINANCE_MERCHANT_API_KEY and "
+                    "BINANCE_MERCHANT_API_SECRET (a dedicated, IP-restricted key)."
+                )
+            if self.database_url is None:
+                errors.append("MERCHANT_ACTIONS_ENABLED=true requires DATABASE_URL (audit log).")
+            if self.mock_data_enabled or self.market_data_provider is not ProviderName.BINANCE:
+                errors.append(
+                    "MERCHANT_ACTIONS_ENABLED=true requires live Binance market data "
+                    "(MARKET_DATA_PROVIDER=binance, MOCK_DATA_ENABLED=false)."
+                )
+            if self.app_env is Environment.TEST:
+                errors.append("MERCHANT_ACTIONS_ENABLED=true is refused with APP_ENV=test.")
+            if (
+                self.binance_merchant_api_key is not None
+                and self.binance_api_key is not None
+                and self.binance_merchant_api_key.get_secret_value()
+                == self.binance_api_key.get_secret_value()
+            ):
+                errors.append(
+                    "BINANCE_MERCHANT_API_KEY must be a different key from BINANCE_API_KEY."
+                )
+        if not self.merchant_dry_run:
+            if not self.merchant_actions_enabled:
+                errors.append("MERCHANT_DRY_RUN=false requires MERCHANT_ACTIONS_ENABLED=true.")
+            if not self.merchant_live_send_acknowledged:
+                errors.append(
+                    "MERCHANT_DRY_RUN=false requires MERCHANT_LIVE_SEND_ACKNOWLEDGED=true "
+                    "(every live-send gate of ADR 0022 §9 met)."
+                )
+            if online is None:
+                errors.append(
+                    "MERCHANT_DRY_RUN=false requires the verified MERCHANT_STATUS_*_CODE values."
+                )
+        return errors
 
     # ------------------------------------------------------------------------------------
     @property

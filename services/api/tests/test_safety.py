@@ -1,4 +1,7 @@
-"""Guards that the platform has no financial mutation capability (Phases 01-08)."""
+"""Guards that the platform has no financial mutation capability (Phases 01-09).
+
+Phase 09 (ADR 0022) adds one exception, pinned in test_merchant_safety.py: the merchant package
+may change one ad at a time, from the operator CLI only."""
 
 from __future__ import annotations
 
@@ -50,7 +53,12 @@ def test_market_data_providers_never_call_signed_or_write_endpoints() -> None:
 
     # Excluded: the signed read-only client (tested below) and the AI text-model adapters, which
     # are not market-data providers and must POST to a model API (test_ai_safety.py pins them).
-    excluded = (APP_DIR / "providers" / "binance_account", APP_DIR / "providers" / "ai")
+    # Phase 09: the merchant client (ADR 0022) is pinned by test_merchant_safety.py.
+    excluded = (
+        APP_DIR / "providers" / "binance_account",
+        APP_DIR / "providers" / "ai",
+        APP_DIR / "providers" / "binance_merchant",
+    )
     source = "\n".join(
         p.read_text(encoding="utf-8")
         for p in (APP_DIR / "providers").rglob("*.py")
@@ -61,17 +69,21 @@ def test_market_data_providers_never_call_signed_or_write_endpoints() -> None:
 
 
 def test_signing_happens_in_the_account_history_module_only() -> None:
-    """Phase 07 (ADR 0018, AGENTS.md §3 as amended): one module signs, nothing else does."""
+    """Phase 07 (ADR 0018) and Phase 09 (ADR 0022): two modules sign, nothing else does."""
 
-    signed = APP_DIR / "providers" / "binance_account"
-    # Advertiser pseudonyms (Phase 02, ADR 0008) are a keyed HMAC, not a request signature.
-    pseudonyms = APP_DIR / "domain" / "ingestion.py"
+    signing = (
+        APP_DIR / "providers" / "binance_account",
+        APP_DIR / "providers" / "binance_merchant",
+    )
+    # Keyed HMACs that sign no request: advertiser pseudonyms (Phase 02, ADR 0008) and the
+    # operator's TOTP codes (Phase 09, ADR 0023).
+    not_requests = (APP_DIR / "domain" / "ingestion.py", APP_DIR / "domain" / "totp.py")
     offenders = [
         str(path.relative_to(APP_DIR))
         for path in APP_DIR.rglob("*.py")
-        if signed not in path.parents
+        if not any(folder in path.parents for folder in signing)
         and re.search(
-            r"X-MBX-APIKEY|signature=" + ("" if path == pseudonyms else r"|\bhmac\b"),
+            r"X-MBX-APIKEY|signature=" + ("" if path in not_requests else r"|\bhmac\b"),
             path.read_text(encoding="utf-8"),
         )
     ]

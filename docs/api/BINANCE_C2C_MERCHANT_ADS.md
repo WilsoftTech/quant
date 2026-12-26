@@ -87,7 +87,8 @@ Responses use the `CommonRet` envelope. `ads/update` returns a boolean. `ads/upd
 | Are the `/sapi/v1/c2c/agent/*` endpoints supported for the operator's own automation, and under which terms? | **UNKNOWN.** They appear only in the Skill, which states no terms. | Blocks writes (ADR 0022 acceptance condition). Ask Binance in writing. |
 | The key permission that ad writes need | **UNKNOWN** | Blocks key creation. The key check must be extended only after a real key shows it. |
 | Value of Offline in `advStatus` (2 or 3) | **Conflicting** | Read the operator's own ads first and match them against the Binance app. Nothing is sent until this is settled. |
-| `tradeType` encoding (integer or string) | **Conflicting** | Same: settle it from a read. |
+| `tradeType` encoding (integer or string) | **Conflicting** | Same: settle it from a read. The Phase 09 build accepts only the strings `BUY`/`SELL` and refuses an integer. |
+| Whether the JSON body of a POST is part of the HMAC signature | **UNKNOWN.** The Skill signs the query string (with `timestamp` and `recvWindow`) and sends business fields as JSON, but does not say whether the body is signed. | The build signs the query string only. Settled during the read check (gate 4) before any write; a wrong guess would only cause a rejected request. |
 | `priceFloatingRatio` unit | **UNKNOWN** | Floating-price changes stay excluded until verified. |
 | Effect of changing `initAmount` on an ad with open orders, and whether it means total or remaining | **UNKNOWN** | Quantity changes stay excluded until verified. |
 | Price and quantity precision, ticks and allowed ranges | **UNKNOWN** | Only values already shown on the operator's own ads are used. Precision errors are reported as rejections and never retried. |

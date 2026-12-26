@@ -248,6 +248,17 @@ Migration `0008_ai_intelligence` (reversible). Design: [ADR 0020](../decisions/0
 
 The API never returns the text of a `REJECTED` or `FAILED` output.
 
+## Tables: Phase 09 (merchant ad actions)
+
+Migration `0009_merchant_actions` (reversible). Design: [ADR 0022](../decisions/0022-authorized-merchant-ad-management.md), [ADR 0023](../decisions/0023-operator-confirmation-mfa.md). No table holds an API key, a signature, a passphrase, a TOTP code or counterparty data.
+
+| Table | Holds | Key columns and constraints |
+|---|---|---|
+| `merchant_operators` | The enrolled operator (one active) | `name`; `totp_ciphertext`, `kdf_salt` (bytea; the TOTP secret sealed under a scrypt key from the passphrase); `kdf_n` ≥ 2^14, `kdf_r`, `kdf_p`; `last_totp_step` (replay guard); `failed_attempts`, `first_failed_at`, `locked_until`; `enrolled_at`, `revoked_at`. Partial unique index: one row with `revoked_at IS NULL`. Trigger: enrolment immutable, steps only increase, no delete |
+| `merchant_controls` | The kill switch (one row, `id = 1`) | `kill_switch` (inserted **true** by the migration), `changed_at`, `changed_by`, `reason`. No delete |
+| `merchant_actions` | One proposed action and its state | `public_id` (uuid) unique; `kind` (`REPRICE`, `GO_OFFLINE`); `state` (ADR 0022 §10); `adv_no`, `side`, `asset_code`, `fiat_code`, `payment_method_id`; `original_status`, `current_price`, `new_price`, `reference_price` and its snapshot (`NUMERIC(38,18)`); `guardrails`, `ad_read`, `request_body` (jsonb, Decimals as exact strings); `ad_fingerprint`, `body_sha256`; `dry_run`; proposal and confirmation attribution and times, `totp_step`, `reprice_sent_at`, outcome. CHECKs: a reprice carries its price, body, hash, payment method and reference; an offline never publishes; prices positive. Unique partial indexes: one open reprice per ad, one reprice in flight. Trigger: proposal columns immutable, transitions only as frozen in the migration, no delete |
+| `merchant_events` | The append-only audit log | `action_id` (nullable for kill-switch and MFA events), `at`, `event`, `state`, `actor`, `detail` (jsonb). No update or delete |
+
 ## Financial column types
 
 `app/database/types.py`. Floating-point column types are never used for money.
