@@ -19,9 +19,10 @@ from app.database.models import MarketSnapshot
 from app.database.session import Database
 from app.domain import totp
 from app.domain.merchant_actions import ActionKind, ActionState
-from app.services.merchant.mfa import FailureState, seal
+from app.services.merchant.mfa import seal
 from app.services.merchant.repository import MerchantRepository
 from app.services.merchant.store import (
+    LockedError,
     MerchantStoreError,
     NewAction,
     ReplayError,
@@ -111,7 +112,7 @@ def confirmed(repo: MerchantRepository, action: StoredAction, op: int, step: int
 # --- controls ------------------------------------------------------------------------------------
 
 
-def test_the_kill_switch_starts_on_and_its_row_cannot_be_deleted(db: Database) -> None:
+def test_the_kill_switch_row_cannot_be_deleted(db: Database) -> None:
     repo = MerchantRepository(db)
     assert repo.kill_switch_on() is True
     repo.set_kill_switch(on=False, by=OPERATOR, reason="test", at=T0)
@@ -190,20 +191,55 @@ def test_a_weak_kdf_is_refused_by_the_database(db: Database) -> None:
         )
 
 
-def test_auth_failures_are_recorded(db: Database) -> None:
+def test_auth_failures_are_counted_on_the_locked_row_and_lock(db: Database) -> None:
     repo = MerchantRepository(db)
     op = enroll(repo)
-    repo.record_auth_failure(
-        op,
-        FailureState(
-            failed_attempts=5, first_failed_at=T0, locked_until=T0 + timedelta(minutes=15)
-        ),
-        T0,
-    )
+    # Two "processes" that read the operator before failing still both count.
+    for second in range(4):
+        repo.record_auth_failure(op, T0 + timedelta(seconds=second))
+    state = repo.record_auth_failure(op, T0 + timedelta(seconds=4))
+    assert state.failed_attempts == 5
+    assert state.locked_until == T0 + timedelta(seconds=4, minutes=15)
     active = repo.active_operator()
     assert active is not None
-    assert active.failures.failed_attempts == 5
-    assert active.failures.locked_until == T0 + timedelta(minutes=15)
+    assert active.failures == state
+    # A lockout set by another process refuses a code that was checked before it.
+    with pytest.raises(LockedError):
+        repo.consume_step(op, 100, at=T0 + timedelta(seconds=5), purpose="test")
+    later = T0 + timedelta(minutes=20)
+    repo.consume_step(op, 100, at=later, purpose="test")
+    active = repo.active_operator()
+    assert active is not None
+    assert active.failures.failed_attempts == 0
+
+
+def test_an_accepted_step_cannot_be_cleared(db: Database) -> None:
+    repo = MerchantRepository(db)
+    op = enroll(repo)
+    repo.consume_step(op, 100, at=T0, purpose="test")
+    with pytest.raises(DBAPIError):
+        sql(db, "UPDATE merchant_operators SET last_totp_step = NULL")
+    with pytest.raises(ReplayError):
+        repo.consume_step(op, 100, at=T0, purpose="test")
+
+
+def test_the_migration_inserts_the_kill_switch_on(test_database_url: str) -> None:  # noqa: F811
+    from alembic import command
+
+    from tests.test_database import alembic_config
+
+    config = alembic_config(test_database_url)
+    command.downgrade(config, "0008_ai_intelligence")
+    command.upgrade(config, "head")
+    fresh = Database(test_database_url, connect_timeout_seconds=5)
+    try:
+        with fresh.transaction() as session:
+            value = session.execute(
+                text("SELECT kill_switch FROM merchant_controls WHERE id = 1")
+            ).scalar_one()
+        assert value is True
+    finally:
+        fresh.dispose()
 
 
 # --- actions --------------------------------------------------------------------------------------

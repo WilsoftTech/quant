@@ -34,8 +34,16 @@ from app.domain.merchant_actions import (
 )
 from app.providers.binance_merchant.provider import WriteReport, WriteResult, parse_ad
 from app.providers.errors import ProviderTimeoutError
-from app.services.merchant.mfa import FailureState, SealedSecret, seal
+from app.services.merchant.mfa import (
+    NO_FAILURES,
+    FailureState,
+    SealedSecret,
+    after_failure,
+    is_locked,
+    seal,
+)
 from app.services.merchant.store import (
+    LockedError,
     MerchantStoreError,
     NewAction,
     OperatorRecord,
@@ -156,9 +164,13 @@ class FakeBinance:
     after_write: Callable[[str, dict[str, Any]], None] | None = None
     #: Ignore set_offline (the ad stays online although Binance said OK).
     ignore_offline: bool = False
+    #: Key checks that fail (by count, 1-based), and a hook run on each check (count).
+    failing_key_checks: set[int] = field(default_factory=set)
+    on_key_check: Callable[[int], None] | None = None
     writes: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     timeline: list[tuple[str, int, str]] = field(default_factory=list)
     reads: int = 0
+    key_checks: int = 0
 
     def __post_init__(self) -> None:
         self._mark("initial")
@@ -178,6 +190,11 @@ class FakeBinance:
         return {price for _e, status, price in self.timeline if status == CODES.online}
 
     async def key_permissions(self) -> KeyPermissions:
+        self.key_checks += 1
+        if self.on_key_check is not None:
+            self.on_key_check(self.key_checks)
+        if self.key_checks in self.failing_key_checks:
+            raise ProviderTimeoutError("binance", "scripted key-check timeout")
         return KeyPermissions(flags=dict(self.flags), ip_restricted=self.ip_restricted)
 
     async def list_ads(self) -> list[AdRead]:
@@ -295,7 +312,7 @@ class InMemoryStore:
             name=name,
             sealed=sealed,
             last_totp_step=None,
-            failures=FailureState(0, None, None),
+            failures=NO_FAILURES,
             enrolled_at=at,
         )
         self.operators.append(record)
@@ -304,20 +321,22 @@ class InMemoryStore:
     def _replace_operator(self, record: OperatorRecord) -> None:
         self.operators[-1] = record
 
-    def record_auth_failure(self, operator_id: int, state: FailureState, at: datetime) -> None:
+    def record_auth_failure(self, operator_id: int, at: datetime) -> FailureState:
+        state = after_failure(self.operators[-1].failures, at)
         self._replace_operator(replace(self.operators[-1], failures=state))
         self._log(None, "AUTH_FAILED", None, self.operators[-1].name, {}, at)
+        return state
 
-    def _take_step(self, step: int) -> None:
+    def _take_step(self, step: int, at: datetime) -> None:
         current = self.operators[-1]
+        if is_locked(current.failures, at):
+            raise LockedError("too many failed attempts: try again later")
         if current.last_totp_step is not None and step <= current.last_totp_step:
             raise ReplayError("this code was already used")
-        self._replace_operator(
-            replace(current, last_totp_step=step, failures=FailureState(0, None, None))
-        )
+        self._replace_operator(replace(current, last_totp_step=step, failures=NO_FAILURES))
 
     def consume_step(self, operator_id: int, step: int, *, at: datetime, purpose: str) -> None:
-        self._take_step(step)
+        self._take_step(step, at)
 
     # actions
     def insert_action(self, action: NewAction) -> StoredAction:
@@ -387,7 +406,7 @@ class InMemoryStore:
             for r in self.rows.values()
         ):
             raise StaleStateError("another action is already executing")
-        self._take_step(step)
+        self._take_step(step, at)
         row.action = replace(
             row.action, state=ActionState.CONFIRMED, confirmed_by=by, confirmed_at=at
         )

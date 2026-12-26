@@ -352,14 +352,44 @@ def test_short_passphrases_are_refused() -> None:
 
 
 def test_lockout_after_five_failures_within_fifteen_minutes() -> None:
-    state = mfa.FailureState(0, None, None)
+    state = mfa.NO_FAILURES
     for _ in range(4):
         state = mfa.after_failure(state, T0)
     assert not mfa.is_locked(state, T0)
     state = mfa.after_failure(state, T0)
     assert mfa.is_locked(state, T0)
     assert not mfa.is_locked(state, T0 + timedelta(minutes=15))
-    spread = mfa.FailureState(0, None, None)
+    spread = mfa.NO_FAILURES
     for minute in range(0, 80, 16):
         spread = mfa.after_failure(spread, T0 + timedelta(minutes=minute))
     assert not mfa.is_locked(spread, T0 + timedelta(minutes=80))
+
+
+def test_the_lockout_window_slides() -> None:
+    # Five failures within 13 s lock, even though the first of the six is 903 s back.
+    state = mfa.NO_FAILURES
+    for second in (0, 890, 892, 894, 901):
+        state = mfa.after_failure(state, T0 + timedelta(seconds=second))
+        assert not mfa.is_locked(state, T0 + timedelta(seconds=second))
+    state = mfa.after_failure(state, T0 + timedelta(seconds=903))
+    assert mfa.is_locked(state, T0 + timedelta(seconds=903))
+    assert state.failed_attempts == 5  # only the last five are kept
+
+
+def test_failures_older_than_the_window_drop_out() -> None:
+    state = mfa.NO_FAILURES
+    for second in (0, 60, 120, 180):
+        state = mfa.after_failure(state, T0 + timedelta(seconds=second))
+    state = mfa.after_failure(state, T0 + timedelta(seconds=900))  # the first is 900 s old
+    assert state.failed_attempts == 4
+    assert not mfa.is_locked(state, T0 + timedelta(seconds=900))
+
+
+def test_totp_refuses_non_ascii_digits() -> None:
+    secret = b"12345678901234567890"
+    code = totp.totp(secret, T0)
+    fullwidth = "".join(chr(0xFF10 + int(c)) for c in code)  # FULLWIDTH DIGIT ZERO onwards
+    superscript = "\u00b9\u00b2\u00b3\u2074\u2075\u2076"
+    assert totp.verify(secret, fullwidth, T0, after_step=None) is None
+    assert totp.verify(secret, superscript, T0, after_step=None) is None
+    assert totp.verify(secret, code, T0, after_step=None) is not None

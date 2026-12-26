@@ -86,12 +86,14 @@ def upgrade() -> None:
         sa.Column("kdf_r", sa.Integer(), nullable=False),
         sa.Column("kdf_p", sa.Integer(), nullable=False),
         sa.Column("last_totp_step", sa.BigInteger(), nullable=True),
-        sa.Column("failed_attempts", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column("first_failed_at", _TS, nullable=True),
+        # The last (at most five) failure times: a sliding 15-minute lockout window.
+        sa.Column("recent_failures", postgresql.ARRAY(_TS), nullable=False, server_default="{}"),
         sa.Column("locked_until", _TS, nullable=True),
         sa.Column("enrolled_at", _TS, nullable=False),
         sa.Column("revoked_at", _TS, nullable=True),
-        sa.CheckConstraint("failed_attempts >= 0", name="ck_merchant_operators_failures"),
+        sa.CheckConstraint(
+            "cardinality(recent_failures) <= 5", name="ck_merchant_operators_failures"
+        ),
         sa.CheckConstraint(
             "kdf_n >= 16384 AND kdf_r >= 1 AND kdf_p >= 1 AND length(kdf_salt) >= 16",
             name="ck_merchant_operators_kdf",
@@ -270,6 +272,7 @@ def upgrade() -> None:
                OR NEW.kdf_p IS DISTINCT FROM OLD.kdf_p
                OR NEW.enrolled_at IS DISTINCT FROM OLD.enrolled_at
                OR (OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at)
+               OR (OLD.last_totp_step IS NOT NULL AND NEW.last_totp_step IS NULL)
                OR (NEW.last_totp_step IS DISTINCT FROM OLD.last_totp_step
                    AND NEW.last_totp_step <= coalesce(OLD.last_totp_step, -1)) THEN
                 RAISE EXCEPTION 'operator enrolment is immutable and TOTP steps only increase'

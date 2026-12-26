@@ -55,7 +55,7 @@ The status values are numbers whose meaning is conflicting in the documentation.
 * **The API process never loads the module** (as in ADR 0018). Sending runs only from the operator CLI on the private host (ADR 0017's control surface; authentication in [ADR 0023](0023-operator-confirmation-mfa.md)). The web UI may show proposals and the audit log, read-only.
 
 ### 3. Reprice workflow: offline → reprice → verify → publish
-A price change is **one proposal** with three sends, in this order. Any failed check stops the flow with the ad **offline**, which is the safe state.
+A price change is **one proposal** with three sends, in this order. A failed check **after the ad was taken offline** stops the flow with the ad offline, which is the safe state. Before that, a failed check sends nothing, so the ad stays as it was (online at its original price). A refused or uncertain Offline, and a failed fail-safe, cannot establish that the ad is offline: those outcomes (`REJECTED`, `UNKNOWN`, `FAILSAFE_FAILED`) tell the operator to check the ad in the Binance app.
 
 1. **Propose.**
    * Inputs: one ad, the new price as an exact `Decimal` string, and the market evidence (a Phase 03 snapshot id). A float or an exponent is refused at parse time.
@@ -115,7 +115,7 @@ Tests cover each bound on both sides, for both ad directions, with fresh, stale 
 
 ### 5. Switches and modes
 * **Feature flag:** `MERCHANT_ACTIONS_ENABLED` (default false). Startup refuses it together with mock data, without an enrolled operator (ADR 0023), or with `APP_ENV=test`.
-* **Dry run:** `MERCHANT_DRY_RUN` (default **true**) runs the whole flow against reads only. It logs each request it would send (without the signature) and sends nothing.
+* **Dry run:** `MERCHANT_DRY_RUN` (default **true**) runs every pre-send check against real reads (key check, caps, a fresh read of the ad, the body hash and the guardrails), records the writes it would send, and stops at `DRY_RUN_DONE`. It sends nothing, so the Offline step, the price read-back, the publish-time guardrail re-check and the post-publish check **do not run** in a dry run. The gate 8 dry-run period is evidence for the pre-send checks only; the later steps are covered by the mocked tests and need the supervised trial.
 * **Live gates:** `MERCHANT_LIVE_SEND_ACKNOWLEDGED` must also be true for any real write. The CLI refuses it unless §9 records every gate as met.
 * **Kill switch:** a database flag, set with one CLI command. It needs no restart.
   * When set, every write except Offline is refused, including writes for proposals already confirmed.
@@ -188,5 +188,9 @@ The Phase 09 build follows §1–§9 with the refinements below. Nothing here re
 * **Stored prices.** The database returns `NUMERIC(38,18)` values at scale 18. Execution therefore uses the price exactly as proposed, taken from the stored request body, and refuses (`ABORTED`, `STORED_PRICE_MISMATCH`) if it differs from the numeric column. This keeps the body hash and the precision rule exact.
 * **Strict parsing of ads.** `tradeType` must be the string `BUY` or `SELL` (an integer encoding is refused until gate 4 settles it), `advStatus` and `priceType` must be integers, and a price must be a string, never a JSON float. Status codes are read only from `MERCHANT_STATUS_ONLINE_CODE` and `MERCHANT_STATUS_OFFLINE_CODE`; while they are unset every status reads `UNKNOWN` and no action runs.
 * **Signing.** The query string is signed in insertion order with HMAC-SHA256 (P2P Skill `authentication.md`); business fields go in a JSON body. **Whether Binance includes the JSON body in the signature is UNKNOWN**: it is part of gate 4.
+* **Key check at each write.** The key is checked before the first write, again right before the reprice write and right before the Online write; a failure there sends nothing more (`ABORTED` or `HELD_OFFLINE`, `KEY_UNSAFE`). Containment Offlines (emergency and fail-safe) also run the check, but a failure is recorded (`KEY_CHECK_FAILED`) and never blocks them.
+* **Uncertain writes** (§3.6). After an `UNKNOWN` Offline or reprice, the ad is read once. Only if it shows **online at a price other than the original** is the one fail-safe Offline sent; otherwise the outcome is `UNKNOWN`. The uncertain write itself is never resent. The fail-safe Offline is sent at most once per run, even if recording it fails.
+* **Stop checks on both paths.** The kill switch and the validity window are checked again right before the reprice write, also for an ad that was already offline.
+* **Published only when stored.** The run treats the ad as possibly exposed until `PUBLISHED` is stored; if storing fails, it sends the protective Offline.
 * **Not built:** the order reads of §1, order follow-up reminders, and the Telegram alert of §3.5. Each is listed as an unmet prerequisite in the report.
 

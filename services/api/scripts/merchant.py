@@ -62,6 +62,7 @@ from app.services.merchant.workflow import (
     MerchantActionError,
     MerchantWorkflow,
     authenticate,
+    consume,
 )
 
 Prompt = Callable[[str], str]
@@ -190,13 +191,10 @@ async def _run(
             if replace_current is None:
                 raise MerchantActionError("no operator is enrolled")
             if action == "rotate":
-                step = authenticate(
-                    repo,
-                    replace_current,
-                    Credentials(prompt("Current passphrase: "), prompt("Current code: ")),
-                    now,
-                )
-                repo.consume_step(replace_current.id, step, at=now, purpose="mfa rotate")
+                creds = Credentials(prompt("Current passphrase: "), prompt("Current code: "))
+                at = datetime.now(UTC)  # the time the code was submitted, not command start
+                step = authenticate(repo, replace_current, creds, at)
+                consume(repo, replace_current.id, step, at=at, purpose="mfa rotate")
             else:  # reset: no factors needed, so the kill switch goes on first
                 repo.set_kill_switch(on=True, by=args.by, reason="MFA reset", at=now)
             sealed = seal(secret, _new_passphrase(prompt))

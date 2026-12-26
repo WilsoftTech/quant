@@ -21,6 +21,7 @@ from tests.merchant_helpers import (
     ADV_NO,
     CODES,
     OPERATOR,
+    PASSPHRASE,
     FakeBinance,
     Harness,
     ad_raw,
@@ -739,3 +740,166 @@ async def test_a_body_that_disagrees_with_the_stored_price_aborts_before_any_wri
     assert done.state is ActionState.ABORTED
     assert done.outcome_code == "STORED_PRICE_MISMATCH"
     assert h.binance.write_labels() == []
+
+
+# --- review follow-ups: uncertain writes, containment, key checks at each write -------------------
+
+
+async def test_an_uncertain_reprice_is_read_and_contained_if_the_ad_went_online() -> None:
+    def operator_publishes_in_the_app(label: str, raw: dict[str, Any]) -> None:
+        if label == "reprice":
+            raw["advStatus"] = CODES.online
+
+    h = harness(
+        binance=FakeBinance(
+            results={"reprice": [WriteResult.UNKNOWN]},
+            unknown_applied=True,
+            after_write=operator_publishes_in_the_app,
+        )
+    )
+    result = await run_reprice(h)
+    assert (result.state, result.outcome_code) == (
+        ActionState.FAILSAFE_OFFLINE,
+        "REPRICE_UNKNOWN_ONLINE_AT_OTHER_PRICE",
+    )
+    # The uncertain reprice is never resent; the one fail-safe Offline is.
+    assert h.binance.write_labels() == ["set_offline", "reprice", "set_offline"]
+    assert h.binance.status == CODES.offline
+
+
+async def test_an_uncertain_offline_at_the_original_price_is_never_resent() -> None:
+    h = harness(binance=FakeBinance(results={"set_offline": [WriteResult.UNKNOWN]}))
+    action = await h.workflow.propose_offline(adv_no=ADV_NO, by=OPERATOR)
+    result = await h.confirm(action)
+    assert (result.state, result.outcome_code) == (ActionState.UNKNOWN, "OFFLINE_UNKNOWN")
+    assert h.binance.write_labels() == ["set_offline"]
+
+
+async def test_an_uncertain_offline_with_the_ad_online_at_another_price_is_contained() -> None:
+    def edited_in_the_app(label: str, raw: dict[str, Any]) -> None:
+        if label == "set_offline" and raw["price"] == ORIGINAL:
+            raw["price"] = "3650.00"
+            raw["advStatus"] = CODES.online
+
+    h = harness(
+        binance=FakeBinance(
+            results={"set_offline": [WriteResult.UNKNOWN]},
+            unknown_applied=True,
+            after_write=edited_in_the_app,
+        )
+    )
+    action = await h.workflow.propose_offline(adv_no=ADV_NO, by=OPERATOR)
+    result = await h.confirm(action)
+    assert result.state is ActionState.FAILSAFE_OFFLINE
+    assert h.binance.write_labels() == ["set_offline", "set_offline"]
+    assert h.binance.status == CODES.offline
+
+
+async def test_the_failsafe_offline_is_never_sent_twice_when_recording_it_fails() -> None:
+    h = harness(
+        binance=FakeBinance(results={"set_online": [WriteResult.UNKNOWN]}, unknown_applied=True)
+    )
+
+    def database_dies_after_the_failsafe(label: str, raw: dict[str, Any]) -> None:
+        if label == "set_offline" and h.binance.write_labels().count("set_offline") == 2:
+            h.store.fail_events = True
+
+    h.binance.after_write = database_dies_after_the_failsafe
+    action = await h.propose()
+    with pytest.raises(MerchantActionError, match="recover"):
+        await h.confirm(action)
+    assert h.binance.write_labels() == ["set_offline", "reprice", "set_online", "set_offline"]
+    assert h.binance.status == CODES.offline
+
+
+async def test_a_publish_that_cannot_be_stored_is_contained() -> None:
+    h = harness()
+    h.store.fail_transition_to = {ActionState.PUBLISHED}
+    action = await h.propose()
+    with pytest.raises(MerchantActionError, match="an Offline was attempted"):
+        await h.confirm(action)
+    assert h.binance.write_labels() == ["set_offline", "reprice", "set_online", "set_offline"]
+    assert h.binance.status == CODES.offline
+
+
+async def test_the_kill_switch_set_during_the_last_key_check_stops_an_offline_ad_reprice() -> None:
+    h = harness(binance=FakeBinance(raw=ad_raw(advStatus=CODES.offline)))
+    action = await h.propose()
+    checks_before = h.binance.key_checks
+
+    def operator_hits_the_kill_switch(count: int) -> None:
+        if count == checks_before + 2:  # the check right before the reprice write
+            h.store.kill = True
+
+    h.binance.on_key_check = operator_hits_the_kill_switch
+    result = await h.confirm(action)
+    assert (result.state, result.outcome_code) == (ActionState.ABORTED, "KILL_SWITCH")
+    assert h.binance.writes == []
+
+
+async def test_an_expired_proposal_stops_an_offline_ad_reprice_before_sending() -> None:
+    h = harness(binance=FakeBinance(raw=ad_raw(advStatus=CODES.offline)))
+    action = await h.propose()
+    checks_before = h.binance.key_checks
+
+    def slow_check(count: int) -> None:
+        if count == checks_before + 2:
+            h.clock.advance(300)
+
+    h.binance.on_key_check = slow_check
+    result = await h.confirm(action)
+    assert (result.state, result.outcome_code) == (ActionState.ABORTED, "EXPIRED")
+    assert h.binance.writes == []
+
+
+@pytest.mark.parametrize(
+    ("failing_check", "state", "writes"),
+    [
+        (2, ActionState.ABORTED, []),  # before the first write (pre-send check)
+        (3, ActionState.HELD_OFFLINE, ["set_offline"]),  # right before the reprice
+        (4, ActionState.HELD_OFFLINE, ["set_offline", "reprice"]),  # right before publishing
+    ],
+)
+async def test_the_key_is_checked_before_each_write(
+    failing_check: int, state: ActionState, writes: list[str]
+) -> None:
+    h = harness()
+    action = await h.propose()  # key check 1
+    h.binance.failing_key_checks = {failing_check}
+    result = await h.confirm(action)
+    assert result.state is state
+    assert result.outcome_code == "KEY_UNSAFE"
+    assert h.binance.write_labels() == writes
+    assert h.binance.status == CODES.offline or writes == []
+    assert_never_wrong_online(h)
+
+
+async def test_a_failed_key_check_never_blocks_emergency_offline() -> None:
+    h = harness()
+    h.binance.failing_key_checks = set(range(1, 10))
+    action = await h.workflow.propose_offline(adv_no=ADV_NO, by=OPERATOR)
+    result = await h.confirm(action)
+    assert result.state is ActionState.OFFLINE_DONE
+    assert h.binance.status == CODES.offline
+    assert "KEY_CHECK_FAILED" in [e.event for e in h.store.events(result.id)]
+
+
+async def test_a_failed_key_check_never_blocks_the_failsafe() -> None:
+    h = harness(
+        binance=FakeBinance(results={"set_online": [WriteResult.UNKNOWN]}, unknown_applied=True)
+    )
+    action = await h.propose()
+    h.binance.failing_key_checks = {5}  # the check the fail-safe attempts
+    result = await h.confirm(action)
+    assert result.state is ActionState.FAILSAFE_OFFLINE
+    assert h.binance.status == CODES.offline
+
+
+async def test_a_non_ascii_code_is_a_counted_failure_not_a_crash() -> None:
+    h = harness()
+    action = await h.propose()
+    fullwidth = "".join(chr(0xFF10 + d) for d in range(1, 7))  # "123456" in fullwidth digits
+    creds = Credentials(passphrase=PASSPHRASE, code=fullwidth, retyped_price=NEW)
+    with pytest.raises(MerchantActionError):
+        await h.workflow.confirm_and_execute(action.public_id, by=OPERATOR, creds=creds)
+    assert h.store.active_operator().failures.failed_attempts == 1  # type: ignore[union-attr]

@@ -71,7 +71,7 @@ def verify(secret: bytes, code: str, at: datetime, *, after_step: int | None) ->
     """
 
     candidate = code.strip()
-    if len(candidate) != DIGITS or not candidate.isdigit():
+    if len(candidate) != DIGITS or not (candidate.isascii() and candidate.isdigit()):
         return None
     now = time_step(at)
     matched: int | None = None

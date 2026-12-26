@@ -4,8 +4,8 @@
 |---|---|
 | Read on | 2026-12-26 |
 | For | Phase 09 ([plan](../phases/PHASE_09_PLAN.md), [ADR 0022](../decisions/0022-authorized-merchant-ad-management.md)) |
-| Used by | **Nothing.** No code calls any endpoint in this record. |
-| Live status | **Not tested.** No merchant account or merchant key exists. |
+| Used by | Phase 09 operator CLI (`scripts/merchant.py`) through `app/providers/binance_merchant/`: the reads `ads/listWithPagination`, `ads/getDetailByNo` and `account/apiRestrictions` (signed), and the writes `ads/update` and `ads/updateStatus`. Writes cannot be sent in this build (`LIVE_SEND_GATES_MET = False`, ADR 0022 §10). The order and excluded endpoints have no code. |
+| Live status | **Not tested.** No merchant account or merchant key exists, and no request has been sent to any endpoint in this record. |
 
 This record answers prerequisite 3 of the Phase 09 plan: whether documented ad-management endpoints exist. **They are documented, but only in Binance's P2P Skill, not in the formal Binance developer API reference.** Whether Binance's terms permit this use is still **UNKNOWN** (§6).
 

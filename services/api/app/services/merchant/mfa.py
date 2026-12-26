@@ -70,20 +70,29 @@ def unseal(sealed: SealedSecret, passphrase: str) -> bytes:
 
 @dataclass(frozen=True, slots=True)
 class FailureState:
-    failed_attempts: int
-    first_failed_at: datetime | None
-    locked_until: datetime | None
+    """The times of the recent failures (at most the last five) and any lockout."""
+
+    recent: tuple[datetime, ...] = ()
+    locked_until: datetime | None = None
+
+    @property
+    def failed_attempts(self) -> int:
+        return len(self.recent)
+
+
+NO_FAILURES: Final = FailureState()
 
 
 def after_failure(state: FailureState, now: datetime) -> FailureState:
-    """Count a failure; lock for 15 minutes after 5 within 15 minutes."""
+    """Count a failure; lock for 15 minutes once 5 fall within any 15-minute window.
 
-    if state.first_failed_at is None or now - state.first_failed_at > FAILURE_WINDOW:
-        attempts, first = 1, now
-    else:
-        attempts, first = state.failed_attempts + 1, state.first_failed_at
-    locked = now + LOCKOUT if attempts >= MAX_FAILURES else state.locked_until
-    return FailureState(failed_attempts=attempts, first_failed_at=first, locked_until=locked)
+    A sliding window: failures older than the window drop out one by one, so five failures
+    close together always lock, wherever they fall relative to an earlier one.
+    """
+
+    recent = (*(t for t in state.recent if now - t < FAILURE_WINDOW), now)[-MAX_FAILURES:]
+    locked = now + LOCKOUT if len(recent) >= MAX_FAILURES else state.locked_until
+    return FailureState(recent=recent, locked_until=locked)
 
 
 def is_locked(state: FailureState, now: datetime) -> bool:

@@ -37,8 +37,9 @@ from app.domain.merchant_actions import (
     canonical_json,
     ensure_transition,
 )
-from app.services.merchant.mfa import FailureState, SealedSecret
+from app.services.merchant.mfa import FailureState, SealedSecret, after_failure, is_locked
 from app.services.merchant.store import (
+    LockedError,
     MerchantStoreError,
     NewAction,
     OperatorRecord,
@@ -108,7 +109,7 @@ def _operator(row: MerchantOperator) -> OperatorRecord:
             p=row.kdf_p,
         ),
         last_totp_step=row.last_totp_step,
-        failures=FailureState(row.failed_attempts, row.first_failed_at, row.locked_until),
+        failures=FailureState(tuple(row.recent_failures or ()), row.locked_until),
         enrolled_at=row.enrolled_at,
     )
 
@@ -211,7 +212,7 @@ class MerchantRepository:
                 kdf_n=sealed.n,
                 kdf_r=sealed.r,
                 kdf_p=sealed.p,
-                failed_attempts=0,
+                recent_failures=[],
                 enrolled_at=at,
             )
             session.add(row)
@@ -227,13 +228,17 @@ class MerchantRepository:
             )
             return _operator(row)
 
-    def record_auth_failure(self, operator_id: int, state: FailureState, at: datetime) -> None:
+    def record_auth_failure(self, operator_id: int, at: datetime) -> FailureState:
+        """Computed from the locked row, so concurrent failures all count."""
+
         with self._tx() as session:
             row = session.get(MerchantOperator, operator_id, with_for_update=True)
             if row is None:
                 raise MerchantStoreError("operator not found")
-            row.failed_attempts = state.failed_attempts
-            row.first_failed_at = state.first_failed_at
+            state = after_failure(
+                FailureState(tuple(row.recent_failures or ()), row.locked_until), at
+            )
+            row.recent_failures = list(state.recent)
             row.locked_until = state.locked_until
             self._event(
                 session,
@@ -243,27 +248,30 @@ class MerchantRepository:
                 actor=row.name,
                 detail={
                     "failed_attempts": state.failed_attempts,
-                    "locked": state.locked_until is not None and state.locked_until > at,
+                    "locked": is_locked(state, at),
                 },
                 at=at,
             )
+            return state
 
     @staticmethod
-    def _take_step(session: Session, operator_id: int, step: int) -> MerchantOperator:
+    def _take_step(session: Session, operator_id: int, step: int, at: datetime) -> MerchantOperator:
         row = session.get(MerchantOperator, operator_id, with_for_update=True)
         if row is None or row.revoked_at is not None:
             raise MerchantStoreError("operator not found or revoked")
+        # Re-checked on the locked row: a lockout set by a concurrent failure still applies.
+        if row.locked_until is not None and at < row.locked_until:
+            raise LockedError("too many failed attempts: try again later")
         if row.last_totp_step is not None and step <= row.last_totp_step:
             raise ReplayError("this code was already used")
         row.last_totp_step = step
-        row.failed_attempts = 0
-        row.first_failed_at = None
+        row.recent_failures = []
         row.locked_until = None
         return row
 
     def consume_step(self, operator_id: int, step: int, *, at: datetime, purpose: str) -> None:
         with self._tx() as session:
-            row = self._take_step(session, operator_id, step)
+            row = self._take_step(session, operator_id, step, at)
             self._event(
                 session,
                 None,
@@ -367,7 +375,7 @@ class MerchantRepository:
 
         try:
             with self._tx() as session:
-                self._take_step(session, operator_id, step)
+                self._take_step(session, operator_id, step, at)
                 row = session.get(MerchantActionRecord, action_id, with_for_update=True)
                 if row is None or row.state != ActionState.PROPOSED.value:
                     raise StaleStateError("the action is no longer awaiting confirmation")

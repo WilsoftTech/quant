@@ -26,6 +26,10 @@ class StaleStateError(MerchantStoreError):
     """The action was not in the expected state: another process moved it, or a replay."""
 
 
+class LockedError(MerchantStoreError):
+    """Too many failed attempts: the operator is locked out for now."""
+
+
 class ReplayError(MerchantStoreError):
     """A TOTP time step at or before the last accepted one."""
 
@@ -116,7 +120,10 @@ class MerchantStore(Protocol):
     def enroll_operator(
         self, *, name: str, sealed: SealedSecret, at: datetime, replace: bool
     ) -> OperatorRecord: ...
-    def record_auth_failure(self, operator_id: int, state: FailureState, at: datetime) -> None: ...
+    def record_auth_failure(self, operator_id: int, at: datetime) -> FailureState:
+        """Count one failure on the freshly locked operator row; return the new state."""
+        ...
+
     def consume_step(self, operator_id: int, step: int, *, at: datetime, purpose: str) -> None: ...
 
     # actions ------------------------------------------------------------------------------

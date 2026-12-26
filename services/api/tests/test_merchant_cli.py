@@ -66,6 +66,7 @@ def test_the_cli_refuses_when_merchant_actions_are_off(
         raise AssertionError("the database must not be opened")
 
     monkeypatch.setattr(cli, "Database", no_database)
+    monkeypatch.setattr(cli, "running_as_root", lambda: False)  # whatever UID runs the suite
     code = cli.run(parse("kill-switch", "status"), make_settings())
     assert code == 2
     assert "MERCHANT_ACTIONS_ENABLED is false" in capsys.readouterr().err

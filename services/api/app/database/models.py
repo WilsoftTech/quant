@@ -1058,14 +1058,15 @@ class MerchantOperator(Base):
     kdf_r: Mapped[int] = mapped_column(Integer)
     kdf_p: Mapped[int] = mapped_column(Integer)
     last_totp_step: Mapped[int | None] = mapped_column(BigInteger)
-    failed_attempts: Mapped[int] = mapped_column(Integer, server_default="0")
-    first_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recent_failures: Mapped[list[datetime]] = mapped_column(
+        ARRAY(DateTime(timezone=True)), server_default="{}"
+    )
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     enrolled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
-        CheckConstraint("failed_attempts >= 0", name="failures"),
+        CheckConstraint("cardinality(recent_failures) <= 5", name="failures"),
         CheckConstraint(
             "kdf_n >= 16384 AND kdf_r >= 1 AND kdf_p >= 1 AND length(kdf_salt) >= 16", name="kdf"
         ),

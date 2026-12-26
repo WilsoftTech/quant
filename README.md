@@ -248,6 +248,9 @@ Operator-confirmed changes to **your own** ads only. Dry run is the default, and
 cd services/api
 uv run python -m scripts.merchant mfa enroll --by "Your Name"       # passphrase + authenticator app
 uv run python -m scripts.merchant kill-switch status                 # on after the migration
+# Before any reprice: set MERCHANT_STATUS_ONLINE_CODE / _OFFLINE_CODE from a verified read
+# (ADR 0022 §9 gate 4; unset, every action is refused), then clear the switch (passphrase + code):
+uv run python -m scripts.merchant kill-switch off --reason "checked" --by "Your Name"
 uv run python -m scripts.merchant ads                                # your ads (read only)
 uv run python -m scripts.merchant propose reprice <advNo> --price 4310.50 --payment-method MTNMobileMoney --by "Your Name"
 uv run python -m scripts.merchant confirm <action id> --by "Your Name"   # passphrase, code, price typed again

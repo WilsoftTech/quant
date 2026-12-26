@@ -53,15 +53,16 @@ from app.providers.binance_merchant.provider import WriteReport, WriteResult
 from app.providers.errors import ProviderError
 from app.services.merchant.mfa import (
     MfaError,
-    after_failure,
     is_locked,
     unseal,
 )
 from app.services.merchant.store import (
+    LockedError,
     MerchantStore,
     MerchantStoreError,
     NewAction,
     OperatorRecord,
+    ReplayError,
     StaleStateError,
     StoredAction,
 )
@@ -154,9 +155,24 @@ def authenticate(
         if step is None:
             raise MfaError("the passphrase or the code is not correct")
     except MfaError as exc:
-        store.record_auth_failure(operator.id, after_failure(operator.failures, now), now)
+        failures = store.record_auth_failure(operator.id, now)
+        if is_locked(failures, now):
+            raise MerchantActionError(f"{exc}; too many failed attempts: locked for now") from exc
         raise MerchantActionError(str(exc)) from exc
     return step
+
+
+def consume(
+    store: MerchantStore, operator_id: int, step: int, *, at: datetime, purpose: str
+) -> None:
+    """Consume an accepted step; a lockout set meanwhile (another process) still refuses."""
+
+    try:
+        store.consume_step(operator_id, step, at=at, purpose=purpose)
+    except LockedError as exc:
+        raise MerchantActionError(str(exc)) from exc
+    except ReplayError as exc:
+        raise MerchantActionError(f"not accepted: {exc}") from exc
 
 
 class MerchantWorkflow:
@@ -199,6 +215,28 @@ class MerchantWorkflow:
         )
         if problems:
             raise MerchantActionError("unsafe merchant key: " + "; ".join(problems))
+
+    async def _check_key_for_containment(self, action_id: int | None, actor: str) -> None:
+        """Containment (Offline) is never blocked: a failed key check is recorded, not fatal.
+
+        An Offline request uses no dangerous permission; refusing it would only keep an ad
+        online that the operator wants offline.
+        """
+
+        try:
+            await self._check_key()
+        except MerchantActionError as exc:
+            logger.critical(
+                "merchant key check failed before an Offline", extra={"error": str(exc)}
+            )
+            self._store.add_event(
+                action_id,
+                event="KEY_CHECK_FAILED",
+                state=None,
+                actor=actor,
+                detail={"error": str(exc), "write": "set_offline", "blocked": False},
+                at=self._clock(),
+            )
 
     async def _read(self, adv_no: str) -> AdRead:
         try:
@@ -304,7 +342,7 @@ class MerchantWorkflow:
         self._store.set_kill_switch(
             on=True, by=by, reason=f"emergency offline of ad {adv_no}", at=self._clock()
         )
-        await self._check_key()
+        await self._check_key_for_containment(None, by)
         ad = await self._read(adv_no)
         status = ad.status(codes)
         if status is AdStatus.UNKNOWN:
@@ -438,7 +476,7 @@ class MerchantWorkflow:
         operator = self._operator(by)
         step = self.authenticate(operator, creds)
         now = self._clock()
-        self._store.consume_step(operator.id, step, at=now, purpose="kill switch off")
+        consume(self._store, operator.id, step, at=now, purpose="kill switch off")
         self._store.set_kill_switch(on=False, by=by, reason=reason, at=now)
 
     # =====================================================================================
@@ -477,7 +515,7 @@ class MerchantWorkflow:
             confirmed = self._store.confirm_action(
                 action.id, operator_id=operator.id, step=step, by=by, at=self._clock()
             )
-        except StaleStateError as exc:
+        except (StaleStateError, ReplayError, LockedError) as exc:
             raise MerchantActionError(f"not confirmed: {exc}") from exc
         return await self.execute(confirmed)
 
@@ -496,6 +534,7 @@ class _Run:
         self.action = action
         self.codes = workflow._codes()
         self.exposed = False  # a publish was attempted: the ad may be online
+        self.contained = False  # the one fail-safe Offline was attempted (never send another)
         self.new_price: Decimal | None = None  # the price as proposed (see proposed_price)
 
     # --- helpers ---------------------------------------------------------------------------
@@ -573,6 +612,29 @@ class _Run:
                 return True
         return False
 
+    async def key_problem(self) -> str | None:
+        """The key check before a non-emergency write; a failure stops before sending."""
+
+        try:
+            await self.w._check_key()
+        except MerchantActionError as exc:
+            self.note("KEY_CHECK_FAILED", {"error": str(exc), "blocked": True})
+            return "KEY_UNSAFE"
+        return None
+
+    async def after_uncertain_write(self, code: str) -> StoredAction:
+        """ADR 0022 §3.6: re-read, never resend the uncertain write. Contain only if the ad is
+        online at a price this run did not leave it at (anything but the original price)."""
+
+        ad = await self.read()
+        if (
+            ad is not None
+            and ad.status(self.codes) is AdStatus.ONLINE
+            and not same_price(ad.price, self.action.current_price)
+        ):
+            raise _ContainError(f"{code}_ONLINE_AT_OTHER_PRICE")
+        return self.move(ActionState.UNKNOWN, code)
+
     def stop_checks(self) -> str | None:
         if self.now() >= self.action.expires_at:
             return "EXPIRED"
@@ -600,7 +662,7 @@ class _Run:
                     "error": type(exc).__name__,
                 },
             )
-            if self.exposed:
+            if self.exposed and not self.contained:
                 await self.emergency_offline_without_store()
             kind = "database error" if isinstance(exc, MerchantStoreError) else "unexpected error"
             raise MerchantActionError(
@@ -620,6 +682,7 @@ class _Run:
         if self.w._effective_dry_run(self.action.dry_run):
             self.note("WOULD_SEND", {"write": "set_offline", "adv_no": self.action.adv_no})
             return self.move(ActionState.DRY_RUN_DONE, "DRY_RUN")
+        await self.w._check_key_for_containment(self.action.id, SYSTEM_ACTOR)
         self.move(ActionState.TAKING_OFFLINE)
         result = await self.write(
             "set_offline", self.w._ads.set_offline(self.action.adv_no, self.codes)
@@ -627,7 +690,7 @@ class _Run:
         if result in (WriteResult.REJECTED, WriteResult.NOT_SENT):
             return self.move(ActionState.REJECTED, f"OFFLINE_{result.value}")
         if result is WriteResult.UNKNOWN:
-            return self.move(ActionState.UNKNOWN, "OFFLINE_UNKNOWN")
+            return await self.after_uncertain_write("OFFLINE_UNKNOWN")
         if await self.await_offline():
             return self.move(ActionState.OFFLINE_DONE, "OFFLINE")
         return self.move(ActionState.UNKNOWN, "OFFLINE_NOT_CONFIRMED")
@@ -687,7 +750,7 @@ class _Run:
             if result in (WriteResult.REJECTED, WriteResult.NOT_SENT):
                 return self.move(ActionState.REJECTED, f"OFFLINE_{result.value}")
             if result is WriteResult.UNKNOWN:
-                return self.move(ActionState.UNKNOWN, "OFFLINE_UNKNOWN")
+                return await self.after_uncertain_write("OFFLINE_UNKNOWN")
             if not await self.await_offline():
                 return self.move(ActionState.UNKNOWN, "OFFLINE_NOT_CONFIRMED")
             ad = await self.read()
@@ -697,21 +760,22 @@ class _Run:
                 raise _ContainError("ONLINE_BEFORE_REPRICE")
             if not same_price(ad.price, action.current_price) or not self.same_proposal_fields(ad):
                 return self.move(ActionState.HELD_OFFLINE, "AD_CHANGED")
-            stop = self.stop_checks()
-            if stop:
-                return self.move(ActionState.HELD_OFFLINE, stop)
             body = build_reprice_body(ad, new_price)
             if canonical_sha256(body) != action.body_sha256:
                 return self.move(ActionState.HELD_OFFLINE, "BODY_MISMATCH")
 
-        # 3. Reprice the offline ad.
+        # 3. Last checks right before the reprice write, on both paths; then reprice.
+        not_sent = ActionState.HELD_OFFLINE if action.publish_after else ActionState.ABORTED
+        stop = self.stop_checks() or await self.key_problem() or self.stop_checks()
+        if stop:
+            return self.move(not_sent, stop)
         self.move(ActionState.REPRICING, reprice_sent=True)
         result = await self.write("reprice_offline_ad", w._ads.reprice_offline_ad(ad, body))
         failed = ActionState.HELD_OFFLINE if action.publish_after else ActionState.REJECTED
         if result in (WriteResult.REJECTED, WriteResult.NOT_SENT):
             return self.move(failed, f"REPRICE_{result.value}")
         if result is WriteResult.UNKNOWN:
-            return self.move(ActionState.UNKNOWN, "REPRICE_UNKNOWN")
+            return await self.after_uncertain_write("REPRICE_UNKNOWN")
 
         # 4. Verify the stored price exactly, then re-check the guardrails on fresh data.
         self.move(ActionState.VERIFYING)
@@ -732,6 +796,9 @@ class _Run:
         guard = self.guard(ad, action.current_price)
         if guard is not None:
             return self.move(ActionState.HELD_OFFLINE, "GUARDRAIL", {"failures": guard})
+        stop = await self.key_problem() or self.stop_checks()
+        if stop:
+            return self.move(ActionState.HELD_OFFLINE, stop)
 
         # 5. Publish, then check what Binance shows; contain on any doubt.
         self.move(ActionState.PUBLISHING)
@@ -752,8 +819,9 @@ class _Run:
             or not self.same_proposal_fields(ad)
         ):
             raise _ContainError("CHECK_MISMATCH")
-        self.exposed = False
-        return self.move(ActionState.PUBLISHED, "PUBLISHED")
+        published = self.move(ActionState.PUBLISHED, "PUBLISHED")
+        self.exposed = False  # only once PUBLISHED is stored: a failure above still contains
+        return published
 
     def guard(self, ad: AdRead, current_price: Decimal) -> list[str] | None:
         w, action = self.w, self.action
@@ -785,11 +853,12 @@ class _Run:
             extra={"action": self.action.public_id, "reason": reason},
         )
         self.move(ActionState.FAILSAFE, reason)
+        await self.w._check_key_for_containment(self.action.id, SYSTEM_ACTOR)
+        self.contained = True  # set before sending: a failure while recording never resends
         result = await self.write(
             "failsafe_offline", self.w._ads.set_offline(self.action.adv_no, self.codes)
         )
         if result is WriteResult.OK and await self.await_offline():
-            self.exposed = False
             return self.move(ActionState.FAILSAFE_OFFLINE, reason)
         self.w._store.set_kill_switch(
             on=True, by=SYSTEM_ACTOR, reason=f"fail-safe failed ({reason})", at=self.now()
