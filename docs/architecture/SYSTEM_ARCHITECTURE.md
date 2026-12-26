@@ -239,6 +239,21 @@ API (GET only): /ai/status · /ai/outputs · /ai/outputs/{id} · /ai/anomalies
 * **Off by default and contained.** With `AI_ENABLED=false`, no client or model exists and no listener is registered. Model calls run in a background task with a timeout, one at a time, under daily caps counted from storage, so they never delay ingestion.
 * **Anomalies are statistics** ([ADR 0021](../decisions/0021-statistical-anomaly-detection.md)): median/MAD scores against a 7-day hourly baseline, deterministic, idempotent per hour, and independent of `AI_ENABLED`.
 
+## 6g. Merchant ad actions (Phase 09, mock-only)
+
+```text
+operator CLI (scripts.merchant) ──▶ MerchantWorkflow ──▶ MerchantAds ──▶ MerchantSignedClient ──▶ /sapi/v1/c2c/agent/ads/*
+     passphrase + TOTP + retyped price     │                (3 typed writes)    (2 write paths; writes_allowed() = False
+                                           ▼                                    while LIVE_SEND_GATES_MET is False)
+                    MerchantRepository: merchant_actions (state machine, triggers) · merchant_events (append-only)
+                                        merchant_controls (kill switch, on by default) · market_snapshots (LIVE reference)
+API, schedulers, Telegram, AI, frontend: no import of the merchant packages (tested)
+```
+
+* **Offline-first** ([ADR 0022](../decisions/0022-authorized-merchant-ad-management.md) §3): an ad's price is changed only while it is offline, read back exactly, and re-checked against fresh LIVE market data before it goes online. Any failed or uncertain step leaves it offline; an uncertain write is never retried.
+* **Closed module.** `app/providers/binance_merchant/` is the only package besides the Phase 07 account-history client that signs requests, and the only one that may POST. It has no generic request method and refuses any body that changes more than the price.
+* **Mock-only.** Every test runs against a fake Binance account; `LIVE_SEND_GATES_MET` keeps real sending impossible.
+
 ## 7. Frontend
 
 * App Router with `cacheComponents` enabled. Pages are static shells, and live system data is fetched client-side from the API (`lib/api/client.ts`) with timeouts and abort handling.

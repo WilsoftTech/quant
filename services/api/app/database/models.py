@@ -1039,3 +1039,146 @@ class AIOutput(Base):
         Index("ix_ai_outputs_kind_created", "kind", "created_at"),
         Index("ix_ai_outputs_created_at", "created_at"),
     )
+
+
+class MerchantOperator(Base):
+    """The enrolled operator who confirms merchant actions (Phase 09, ADR 0023).
+
+    The TOTP secret is stored only encrypted under a key derived from the operator's passphrase
+    (scrypt). Enrolment fields never change; re-enrolment revokes the row and adds a new one.
+    """
+
+    __tablename__ = "merchant_operators"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(80))
+    totp_ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+    kdf_salt: Mapped[bytes] = mapped_column(LargeBinary)
+    kdf_n: Mapped[int] = mapped_column(Integer)
+    kdf_r: Mapped[int] = mapped_column(Integer)
+    kdf_p: Mapped[int] = mapped_column(Integer)
+    last_totp_step: Mapped[int | None] = mapped_column(BigInteger)
+    recent_failures: Mapped[list[datetime]] = mapped_column(
+        ARRAY(DateTime(timezone=True)), server_default="{}"
+    )
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    enrolled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("cardinality(recent_failures) <= 5", name="failures"),
+        CheckConstraint(
+            "kdf_n >= 16384 AND kdf_r >= 1 AND kdf_p >= 1 AND length(kdf_salt) >= 16", name="kdf"
+        ),
+        Index(
+            "uq_merchant_operators_active",
+            text("(true)"),
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+
+class MerchantControl(Base):
+    """The single kill-switch row. Created ON by migration 0009."""
+
+    __tablename__ = "merchant_controls"
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    kill_switch: Mapped[bool] = mapped_column(Boolean)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    changed_by: Mapped[str] = mapped_column(String(80))
+    reason: Mapped[str] = mapped_column(String(300))
+
+    __table_args__ = (CheckConstraint("id = 1", name="single_row"),)
+
+
+_MERCHANT_IN_FLIGHT_STATES = (
+    "CONFIRMED", "TAKING_OFFLINE", "REPRICING", "VERIFYING", "PUBLISHING", "CHECKING", "FAILSAFE",
+)  # fmt: skip
+_MERCHANT_IN_FLIGHT = ", ".join(f"'{s}'" for s in _MERCHANT_IN_FLIGHT_STATES)
+_MERCHANT_OPEN = ", ".join(
+    f"'{s}'"
+    for s in (
+        "PROPOSED",
+        *_MERCHANT_IN_FLIGHT_STATES,
+        "UNKNOWN",
+        "FAILSAFE_FAILED",
+        "FAILSAFE_OFFLINE",
+    )
+)
+
+
+class MerchantActionRecord(Base):
+    """One proposed ad action and its state (ADR 0022 §3). The proposal never changes."""
+
+    __tablename__ = "merchant_actions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    public_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), unique=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(20))
+    adv_no: Mapped[str] = mapped_column(String(64))
+    side: Mapped[str] = mapped_column(String(4))
+    asset_code: Mapped[str] = mapped_column(String(10))
+    fiat_code: Mapped[str] = mapped_column(String(3))
+    payment_method_id: Mapped[str | None] = mapped_column(String(64))
+    publish_after: Mapped[bool] = mapped_column(Boolean)
+    original_status: Mapped[str] = mapped_column(String(8))
+    current_price: Mapped[Decimal] = mapped_column(ExchangeRateValue)
+    new_price: Mapped[Decimal | None] = mapped_column(ExchangeRateValue)
+    reference_price: Mapped[Decimal | None] = mapped_column(ExchangeRateValue)
+    reference_snapshot_id: Mapped[int | None] = mapped_column(BigInteger)
+    reference_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    guardrails: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    ad_read: Mapped[dict[str, object]] = mapped_column(JSONB)
+    ad_fingerprint: Mapped[str] = mapped_column(String(64))
+    request_body: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    body_sha256: Mapped[str | None] = mapped_column(String(64))
+    dry_run: Mapped[bool] = mapped_column(Boolean)
+    proposed_by: Mapped[str] = mapped_column(String(80))
+    proposed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    confirmed_by: Mapped[str | None] = mapped_column(String(80))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    totp_step: Mapped[int | None] = mapped_column(BigInteger)
+    reprice_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    outcome_code: Mapped[str | None] = mapped_column(String(40))
+    outcome_detail: Mapped[str | None] = mapped_column(String(300))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        # Emergency containment (GO_OFFLINE) is exempt from both: it is never blocked.
+        Index(
+            "uq_merchant_actions_open_per_ad",
+            "adv_no",
+            unique=True,
+            postgresql_where=text(f"kind = 'REPRICE' AND state IN ({_MERCHANT_OPEN})"),
+        ),
+        Index(
+            "uq_merchant_actions_one_in_flight",
+            text("(true)"),
+            unique=True,
+            postgresql_where=text(f"kind = 'REPRICE' AND state IN ({_MERCHANT_IN_FLIGHT})"),
+        ),
+        Index("ix_merchant_actions_reprice_sent_at", "reprice_sent_at"),
+    )
+
+
+class MerchantEvent(Base):
+    """Append-only audit log of every merchant step, read and decision (no secrets)."""
+
+    __tablename__ = "merchant_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    action_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("merchant_actions.id", ondelete="RESTRICT")
+    )
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    event: Mapped[str] = mapped_column(String(40))
+    state: Mapped[str | None] = mapped_column(String(20))
+    actor: Mapped[str] = mapped_column(String(80))
+    detail: Mapped[dict[str, object]] = mapped_column(JSONB)
+
+    __table_args__ = (Index("ix_merchant_events_action", "action_id", "id"),)

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Groundwork only (2026-12-26). Highest-risk phase.** The operator approved documentation groundwork, not the build. See §9. |
+| Status | **Approved by the operator on 2026-12-26. Highest-risk phase.** AGENTS.md amended; ADRs 0022–0023 accepted. Real writes stay blocked until the live-send gates (ADR 0022 §9) are met. See §9–§10. |
 | Depends on | Phase 07 (ledger, reconciliation), operator authentication (see §7) |
 | Ends with | `docs/phases/PHASE_09_IMPLEMENTATION_REPORT.md` and an independent security review |
 
@@ -69,14 +69,14 @@ Support the workflows of a **verified Binance P2P merchant account** that the op
 No new paid infrastructure expected. An independent security review may have a cost: approval needed.
 
 ## 9. Groundwork status (2026-12-26)
-The operator approved groundwork only: documentation, no code. `CURRENT_PHASE` stays `PHASE_08`, AGENTS.md is unchanged, and nothing in the codebase can change an advertisement.
+The operator first approved groundwork only: documentation, no code. That has since been superseded by the phase approval in §10. No code that can change an advertisement exists yet.
 
 | Item | State | Where |
 |---|---|---|
 | Endpoint verification (prerequisite 3, deliverable 2) | **Partly met.** Ad endpoints are documented only in Binance's P2P Skill, not in the formal developer reference. The key permission is unnamed. Terms, the Offline status value, the floating-ratio unit and quantity semantics are UNKNOWN or conflicting. | [BINANCE_C2C_MERCHANT_ADS.md](../api/BINANCE_C2C_MERCHANT_ADS.md) |
-| Superseding ADR and AGENTS.md text (deliverable 1) | **Drafted, Proposed.** Narrowed to price changes on fixed-price ads and Online/Offline for one ad per call. AGENTS.md text included but not applied. | [ADR 0022](../decisions/0022-authorized-merchant-ad-management.md) |
-| MFA for confirmations (prerequisite 4) | **Drafted, Proposed.** Interim CLI confirmation with passphrase-protected TOTP; no new HTTP surface, no new dependency. | [ADR 0023](../decisions/0023-operator-confirmation-mfa.md) |
-| Operator approval (1) | Groundwork approved; ADRs 0022–0023 awaiting review | — |
+| Superseding ADR and AGENTS.md text (deliverable 1) | **Accepted 2026-12-26; AGENTS.md amended.** Narrowed to repricing offline fixed-price ads and Online/Offline for one ad per call. | [ADR 0022](../decisions/0022-authorized-merchant-ad-management.md) |
+| MFA for confirmations (prerequisite 4) | **Accepted 2026-12-26.** Interim CLI confirmation with passphrase-protected TOTP; no new HTTP surface, no new dependency. | [ADR 0023](../decisions/0023-operator-confirmation-mfa.md) |
+| Operator approval (1) | **Met** 2026-12-26 (phase approved) | — |
 | Verified merchant account (2) | **Not met** (unknown) | — |
 | Binance written confirmation of permitted use and key permission | **Not met** (new, from the endpoint record) | ADR 0022 acceptance condition 3 |
 | Phase 07 reconciliation on real data (5) | **Not met:** no read-only key yet | Phase 07 report |
@@ -87,3 +87,17 @@ Design refinements from the groundwork, now in ADR 0022:
 * `ads/post`, the Closed status, floating prices and quantity changes are excluded.
 * Sending runs only from the CLI, never from the API process.
 * Order reads return unmasked counterparty nicknames, which are never stored.
+
+## 10. Approval and the "no wrong live price" requirement (2026-12-26)
+The operator approved Phase 09 and required that there be **no risk of publishing a wrong price on a live ad**. No system that writes to an exchange can promise zero risk, so ADR 0022 removes the risk structurally where it can and states what remains:
+* **No in-place edits.** The system never changes the price of an online ad. It takes the ad offline, reprices it, and reads it back.
+* **Verified before publishing.** It puts the ad online only when the price stored at Binance equals the confirmed `Decimal` exactly and passes the band, losing-side, step and precision checks on fresh LIVE data. Otherwise the ad stays offline.
+* **Fail-safe.** A read after publishing sends Offline automatically on any mismatch.
+* **Typo guard.** The operator retypes the price when confirming, with passphrase and TOTP.
+* **Remaining risks:**
+  * an in-band price that the operator truly intends but regrets;
+  * a fixed price going stale as the market moves, since no repricing loop will exist;
+  * the unknown effect of Offline on orders opened just before it;
+  * host compromise (ADR 0023).
+
+`CURRENT_PHASE` moves to `PHASE_09` when the build starts.

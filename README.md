@@ -9,7 +9,7 @@
 
 ## Overview
 
-| Area | State after Phase 08 |
+| Area | State after Phase 09 |
 |---|---|
 | Backend | FastAPI: health/readiness, system info, provider registry, provider health, supported markets, ingestion status, latest snapshots, market history and bucketed aggregates (SQL, NUMERIC), analytics summary, alerts, notification status and deliveries, opportunities, paper-trading runs and strategies, cost profiles and cost simulation, merchants, ledger (trial balance, journal, trade cycles), reconciliation, portfolio, AI status, outputs and anomalies; gzip for large responses |
 | Market data | Mock provider (explicit opt-in, labelled *simulation*) and Binance P2P provider (public endpoints verified live 2026-12-20) |
@@ -21,10 +21,11 @@
 | Paper trading | Deterministic backtests of versioned strategies over stored snapshots, with modelled latency, cancellations, timeouts, partial fills and transfer failures; metrics, sensitivity and bit-for-bit verification; optional forward paper run on live snapshots (off by default). Every result labelled `PAPER`; nothing is ever ordered ([ADR 0016](docs/decisions/0016-simulation-execution-assumptions.md), [0017](docs/decisions/0017-simulation-control-surface.md)) |
 | Accounting | The operator's real books (`REAL`, separate from `PAPER`): double-entry ledger balanced per currency in the domain and at commit, append-only with reversals; Binance P2P order history through a signed, read-only key checked before every fetch; mapped CSV statement imports with encrypted personal fields; reconciliation with an exceptions queue; portfolio valued at the conservative bid. Every write is an operator CLI command ([ADR 0018](docs/decisions/0018-signed-read-only-account-history-and-ledger.md), [0019](docs/decisions/0019-portfolio-valuation-conservative-bid.md)) |
 | AI intelligence | Off by default. Statistical anomaly detection (robust median/MAD scores, no model) on hourly aggregates. Commentary and CLI questions from a numbered fact sheet, through local Ollama or, by explicit choice, OpenAI. A number guard rejects any number that the cited facts do not contain. Daily caps, a kill switch and an audit of every call. No action is ever taken ([ADR 0020](docs/decisions/0020-ai-provider-data-sharing-and-guardrails.md), [0021](docs/decisions/0021-statistical-anomaly-detection.md)) |
+| Merchant ads | **Mock-only; no real write can be sent.** Operator CLI for the operator's own ads: reprice a fixed-price ad offline-first (offline → reprice → exact read-back → guardrails re-checked on fresh LIVE data → publish → post-publish check, fail-safe Offline), and emergency Offline. Each action needs the passphrase, a TOTP code and, for a reprice, the price typed again. Kill switch (on by default), daily cap, dry run by default, audited state machine enforced by the database. Real sending stays off in code until every live-send gate is met ([ADR 0022](docs/decisions/0022-authorized-merchant-ad-management.md), [0023](docs/decisions/0023-operator-confirmation-mfa.md)) |
 | Financial core | Decimal-only money, quantity and rate types; documented rounding policy |
-| Database | SQLAlchemy 2 + Alembic (`0008`); Neon provisioned (Postgres only, at `0008` since 2026-12-26); local Postgres via Docker |
+| Database | SQLAlchemy 2 + Alembic (`0009`); Neon provisioned (Postgres only, at `0008` since 2026-12-26; `0009` not applied there yet); local Postgres via Docker |
 | Frontend | Next.js terminal shell: overview; markets (ingestion status, alerts, filterable ad tables with merchant grades, price/spread/liquidity charts from 6 h to 90 d); opportunities (active and recent, detail drawer with cost breakdown, freshness countdown and links to the snapshot and counterparty); merchants (scores, stored history, deep links); analytics (rail comparison, daily and by-hour gross spread, provider uptime); alerts (rules in effect, deliveries, suppressions, failures); paper trading (runs, metrics, equity curve, cost breakdown, sensitivity, cycles, limitations); portfolio (capital, holdings, valuation source, realised results, costs); transactions (trial balance, reconciliation exceptions, trade cycles, journal); AI (anomalies, commentary and answers with their facts and sources, labelled *AI-generated*); settings with cost profiles and cost simulator. Accessibility audited with axe in a real browser ([ADR 0013](docs/decisions/0013-chart-library-lightweight-charts.md), [0014](docs/decisions/0014-motion-polling-compression.md)) |
-| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0021, Telegram Bot API, Binance C2C order-history, Ollama and OpenAI Responses verification, phase plans and reports |
+| Docs | Architecture, precision (incl. opportunity formulas), data model, threat model, Binance feasibility report, ADRs 0001–0023, Binance C2C merchant-ads record, Telegram Bot API, Binance C2C order-history, Ollama and OpenAI Responses verification, phase plans and reports |
 
 ## Architecture
 
@@ -122,6 +123,7 @@ Key API settings:
 | `LEDGER_ENCRYPTION_KEYS` | empty | Comma-separated Fernet keys (`scripts.ledger key generate`); the first encrypts, all decrypt. Needed to import statements with personal fields. Set it for the CLI only, never for the API. |
 | `LEDGER_PERSONAL_DATA_RETENTION_DAYS` / `LEDGER_CONFIG_FILE` | `365` / empty | When `purge-personal` deletes encrypted personal fields; the ledger TOML whose `[reconciliation]` rules the API reports. |
 | `ANOMALY_DETECTION_ENABLED` / `ANOMALY_BASELINE_DAYS` / `ANOMALY_THRESHOLD` / `ANOMALY_RETENTION_DAYS` | `false` / `7` / `3.5` / `90` | Statistical anomaly detection once per completed hour. Needs ingestion and a database. No model involved. |
+| `MERCHANT_ACTIONS_ENABLED` / `MERCHANT_DRY_RUN` | `false` / `true` | Phase 09 merchant ad actions from `scripts.merchant` only. On, it needs a database, live Binance data and a separate `BINANCE_MERCHANT_API_KEY`. Real writes are impossible in this build whatever these say (ADR 0022 §9–§10). |
 | `AI_ENABLED` / `AI_PROVIDER` / `AI_MODEL` | `false` / `ollama` / empty | AI commentary and answers. On, it needs a database and a model. `openai` sends aggregated facts to OpenAI and needs `OPENAI_API_KEY`. |
 | `OLLAMA_BASE_URL` / `OPENAI_API_KEY` | `http://localhost:11434` / empty | Ollama must be on a loopback or private address; `:cloud` models are refused. The OpenAI key is a secret. |
 | `AI_MAX_REQUESTS_PER_DAY` / `AI_MAX_TOKENS_PER_DAY` / `AI_REQUEST_TIMEOUT_SECONDS` / `AI_MAX_OUTPUT_TOKENS` | `50` / `200000` / `60` / `1200` | Daily caps (local midnight) and per-call limits. |
@@ -238,6 +240,23 @@ uv run python -m scripts.ai eval                   # the evaluation set against 
 * **Local (default).** Install [Ollama](https://ollama.com), `ollama pull <model>`, and set `AI_MODEL` to it. Set `OLLAMA_NO_CLOUD=1` for the Ollama server so that it never forwards to Ollama's cloud.
 * **OpenAI (explicit).** Set `AI_PROVIDER=openai`, `OPENAI_API_KEY` and a model, e.g. `gpt-6-luna`. Aggregated market facts (no personal data, no net figures) then leave the host. See [docs/api/OPENAI_RESPONSES_API.md](docs/api/OPENAI_RESPONSES_API.md).
 * Questions are asked only from the CLI. The `/ai` page and the API are read-only.
+
+### Merchant ad actions (Phase 09, mock-only)
+Operator-confirmed changes to **your own** ads only. Dry run is the default, and this build cannot send a real write: `LIVE_SEND_GATES_MET` stays `False` until every gate of [ADR 0022 §9](docs/decisions/0022-authorized-merchant-ad-management.md) is met. The Binance app is always the first emergency path.
+
+```bash
+cd services/api
+uv run python -m scripts.merchant mfa enroll --by "Your Name"       # passphrase + authenticator app
+uv run python -m scripts.merchant kill-switch status                 # on after the migration
+# Before any reprice: set MERCHANT_STATUS_ONLINE_CODE / _OFFLINE_CODE from a verified read
+# (ADR 0022 §9 gate 4; unset, every action is refused), then clear the switch (passphrase + code):
+uv run python -m scripts.merchant kill-switch off --reason "checked" --by "Your Name"
+uv run python -m scripts.merchant ads                                # your ads (read only)
+uv run python -m scripts.merchant propose reprice <advNo> --price 4310.50 --payment-method MTNMobileMoney --by "Your Name"
+uv run python -m scripts.merchant confirm <action id> --by "Your Name"   # passphrase, code, price typed again
+uv run python -m scripts.merchant propose offline <advNo> --by "Your Name" # emergency; also sets the kill switch
+uv run python -m scripts.merchant actions                            # the audited history
+```
 
 ### Backups and point-in-time restore
 Real books make backups mandatory before you rely on them.

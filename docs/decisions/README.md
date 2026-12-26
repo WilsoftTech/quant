@@ -23,7 +23,7 @@
 | [0019](0019-portfolio-valuation-conservative-bid.md) | Portfolio valuation at the conservative bid | Accepted |
 | [0020](0020-ai-provider-data-sharing-and-guardrails.md) | AI providers, data sharing and guardrails (facts in, words out) | Accepted |
 | [0021](0021-statistical-anomaly-detection.md) | Statistical anomaly detection with robust scores | Accepted |
-| [0022](0022-authorized-merchant-ad-management.md) | Authorized merchant ad management, narrowly superseding the ad-change prohibition | **Proposed** (not in force) |
-| [0023](0023-operator-confirmation-mfa.md) | Operator authentication with MFA for merchant-action confirmations (interim) | **Proposed** (not in force) |
+| [0022](0022-authorized-merchant-ad-management.md) | Authorized merchant ad management, narrowly superseding the ad-change prohibition | Accepted (live sending gated, §9) |
+| [0023](0023-operator-confirmation-mfa.md) | Operator authentication with MFA for merchant-action confirmations (interim) | Accepted |
 
 New ADRs follow the same structure: Context → Decision → Consequences → Revisit when. Number them sequentially and never rewrite an accepted ADR; supersede it with a new one.
