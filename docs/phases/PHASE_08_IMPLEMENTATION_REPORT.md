@@ -8,7 +8,7 @@
 | Decisions | [ADR 0020](../decisions/0020-ai-provider-data-sharing-and-guardrails.md) (providers, data sharing, number guard, caps, evaluation), [ADR 0021](../decisions/0021-statistical-anomaly-detection.md) (robust anomaly statistics) |
 | Interfaces verified | [Ollama `/api/chat`](../api/OLLAMA_API.md), [OpenAI Responses API](../api/OPENAI_RESPONSES_API.md) (official docs, 2026-12-26) |
 | New dependencies | None (httpx already present) |
-| Migration | `0008_ai_intelligence` (reversible). Applied to the local test database; **not applied to Neon** (needs approval) |
+| Migration | `0008_ai_intelligence` (reversible). Applied to the local test database, and to Neon on 2026-12-26 (`alembic check`: no drift) |
 | Version | API `0.5.0`, phase `PHASE_08` |
 | Production readiness | **Not claimed.** No real model has been run against the evaluation set yet. |
 
@@ -102,6 +102,6 @@ Evaluation thresholds: 0 invented numbers shown, ≥ 70 % of answers verified wi
 
 ## 9. Readiness and next steps
 1. **Evaluation (operator, paid call).** Put the OpenAI settings in `services/api/.env` (git-ignored), run `scripts.ai eval`, and record the result in §6. Optionally set a spend limit on the OpenAI account.
-2. **Neon.** Apply migrations `0007` and `0008` (approval needed).
+2. **Neon.** Migrations `0007` and `0008` were applied on 2026-12-26.
 3. **Anomalies on live data.** Enable `ANOMALY_DETECTION_ENABLED` with ingestion, and after a week compare the flags with what the operator saw. Tune the threshold if needed.
 4. **Accessibility.** Audit `/ai` with axe in a real browser, as for the earlier pages.

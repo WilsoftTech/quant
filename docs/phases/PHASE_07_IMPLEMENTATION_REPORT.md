@@ -7,7 +7,7 @@
 | Plan | [PHASE_07_PLAN.md](PHASE_07_PLAN.md), approved by the operator on 2026-12-25, together with the AGENTS.md §3 amendment, the two dependencies, the generic statement importer and the valuation policy |
 | Decisions | [ADR 0018](../decisions/0018-signed-read-only-account-history-and-ledger.md) (signed read-only account history, ledger, encryption), [ADR 0019](../decisions/0019-portfolio-valuation-conservative-bid.md) (valuation at the conservative bid) |
 | New dependencies | `cryptography>=46` (51.0.1, column encryption), `hypothesis>=6.140` (6.179.0, development only: property-based tests) |
-| Migration | `0007_ledger_accounting` (reversible). Applied to the local test database; **not applied to Neon** (needs approval) |
+| Migration | `0007_ledger_accounting` (reversible). Applied to the local test database, and to Neon on 2026-12-26 (`alembic check`: no drift) |
 | Production readiness | **Not claimed.** The signed adapter is tested against mocked responses only, and no real statement has been imported. |
 
 ## 1. Summary
