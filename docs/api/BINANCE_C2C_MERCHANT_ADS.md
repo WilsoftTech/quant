@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Read on | 2026-12-26 |
-| For | Phase 09 groundwork ([plan](../phases/PHASE_09_PLAN.md), proposed [ADR 0022](../decisions/0022-authorized-merchant-ad-management.md)) |
+| For | Phase 09 ([plan](../phases/PHASE_09_PLAN.md), [ADR 0022](../decisions/0022-authorized-merchant-ad-management.md)) |
 | Used by | **Nothing.** No code calls any endpoint in this record. |
 | Live status | **Not tested.** No merchant account or merchant key exists. |
 
@@ -19,7 +19,7 @@ This record answers prerequisite 3 of the Phase 09 plan: whether documented ad-m
 
 The developer docs' C2C REST index page renders client-side and returned no content to the fetcher. The endpoint list above therefore rests on the section sidebar and the Introduction page ("Use these endpoints to query your C2C (P2P) trade history …").
 
-**Status of the Skill as a source.** [ADR 0004](../decisions/0004-binance-p2p-integration-surface.md) accepted the Skill as an official integration surface for **public reads**, because Binance documents it by name in its own GitHub organization. The Skill carries no versioning promise, SLA, rate limit or terms of use, and it does not call itself an official API. Proposed ADR 0022 does **not** treat it as enough for **writes** on its own (§6).
+**Status of the Skill as a source.** [ADR 0004](../decisions/0004-binance-p2p-integration-surface.md) accepted the Skill as an official integration surface for **public reads**, because Binance documents it by name in its own GitHub organization. The Skill carries no versioning promise, SLA, rate limit or terms of use, and it does not call itself an official API. ADR 0022 does **not** treat it as enough for **writes** on its own: real writes wait for Binance's written confirmation (ADR 0022 §9, gate 3).
 
 ## 2. Endpoints the Skill documents (base `https://api.binance.com`)
 Every endpoint here needs `X-MBX-APIKEY` plus an HMAC-SHA256 `signature` over the query with `timestamp` (the same scheme as [BINANCE_C2C_ORDER_HISTORY.md §4](BINANCE_C2C_ORDER_HISTORY.md)). The Skill says not to sort the parameters for SAPI. It publishes no weights.
@@ -37,10 +37,10 @@ Every endpoint here needs `X-MBX-APIKEY` plus an HMAC-SHA256 `signature` over th
 
 ### 2.2 Writes
 
-| Method and path | Effect | Merchant permission | In proposed ADR 0022 |
+| Method and path | Effect | Merchant permission | In ADR 0022 |
 |---|---|---|---|
-| `POST /sapi/v1/c2c/agent/ads/update` | Changes an existing ad | "Requires merchant permission." | **Allowed, price fields only** (§4) |
-| `POST /sapi/v1/c2c/agent/ads/updateStatus` | Sets several ads to Online, Offline or Closed | Not stated | **Allowed, one ad per call, Online or Offline only** |
+| `POST /sapi/v1/c2c/agent/ads/update` | Changes an existing ad | "Requires merchant permission." | **Allowed: `price` only, and only while the ad is Offline** |
+| `POST /sapi/v1/c2c/agent/ads/updateStatus` | Sets several ads to Online, Offline or Closed | Not stated | **Allowed: one ad per call, Online (after the read-back checks) or Offline** |
 | `POST /sapi/v1/c2c/agent/ads/post` | Publishes a new ad | "Requires merchant permission." | Excluded |
 | `POST /sapi/v1/c2c/agent/complaint/submit-evidence` | Submits appeal evidence | Not stated | Excluded |
 | `POST /sapi/v1/c2c/agent/complaint/cancel-complaint` | Cancels an appeal; irreversible | Not stated | Excluded |
@@ -70,7 +70,7 @@ The Skill also lists complaint reads, currency lists and trade-method lists. Pha
 | `remarks`, `autoReplyMsg` | Free text, up to 1,000 characters | — |
 | `commissionRate`, `createTime` | Fee rate, creation time | Not stated, ms |
 
-**`ads/update` checks the whole ad.** The reference warns that sending only `advNo` and one changed field fails with `-9000`. Its recommended flow is to read `getDetailByNo`, merge the change and send the full object. Each update therefore resends every field. The change could silently overwrite a concurrent edit made in the Binance app. Proposed ADR 0022 §3 covers this.
+**`ads/update` checks the whole ad.** The reference warns that sending only `advNo` and one changed field fails with `-9000`. Its recommended flow is to read `getDetailByNo`, merge the change and send the full object. Each update therefore resends every field. The change could silently overwrite a concurrent edit made in the Binance app. ADR 0022 §3 covers this: the ad is compared field by field before repricing and before publishing.
 
 Responses use the `CommonRet` envelope. `ads/update` returns a boolean. `ads/updateStatus` returns `status` and a `failList` (`advNo`, `errorCode`, `errorMessage`).
 
@@ -101,4 +101,4 @@ Responses use the `CommonRet` envelope. `ads/update` returns a boolean. `ads/upd
 1. Written confirmation from Binance (merchant support or the account manager) that the operator may call these endpoints for their own verified merchant account, plus the name of the key permission.
 2. A read-only run against the operator's own ads, recording `advStatus`, `tradeType`, price precision and the update payload shape, with no personal data.
 3. Re-reading the Skill files and recording their commit hash here.
-4. Updating §5, then submitting proposed ADR 0022 for the operator's approval.
+4. Updating §5 and recording gates 3 and 4 in ADR 0022 §9.
